@@ -1,4 +1,4 @@
-# 合并闸：测试没过、或没有独立评审，就合不进主干
+# 合并闸：测试没过、或没有独立评审，闸门就不合并
 
 > 这个仓库的开发规矩：先写测试，跑仓库的全套测试，提 PR 前过一个没参与编写的独立评审；合并由 agent 完成，仓库主人不逐个看 PR。
 >
@@ -128,7 +128,7 @@ gh api repos/charliezong18/menxia-mcp/commits/<头提交>/status \
 - 每天再定时把主干最新的 100 个提交核对一遍（往回看到装闸门的那个提交为止），兜住当时没核对成的（比如提交说明里带跳过 CI 的标记，GitHub 就不会触发任何检查）。
 - 发现没过闸的，开一条 issue「合并闸告警：有改动没过闸就进了主干」，GitHub 会发邮件给仓库主人；同一个提交只报一次。
 
-也就是说：**代码没走闸门进了主干，一般当场、最迟一天内会被看见。**（极端情况除外：一次悄悄推进去 100 个以上的提交，定时核对只看得到最新的 100 个。）真有不得不绕的时候，绕完在那条告警 issue 里写清楚为什么、之后补了什么，再关掉。
+也就是说：**代码没走闸门进了主干，一般当场、最迟一天内会被看见。**例外有三种，都写在文末「已知的不足」里：一次悄悄推进去 100 个以上的提交；没过闸的推送把核对用的 workflow 或脚本本身改坏了；每日核对被 GitHub 停用了。真有不得不绕的时候，绕完在那条告警 issue 里写清楚为什么、之后补了什么，再关掉。
 
 两点老实话：
 
@@ -144,11 +144,11 @@ GitHub 上打开本仓库 → Settings → Rules → Rulesets → New ruleset �
 - Ruleset name：`merge-gate`；Enforcement status：Active；Bypass list：留空。
 - Target branches：Include default branch。
 - 勾上 Restrict deletions、Block force pushes。
-- 勾上 Require status checks to pass，Add checks 里填 `merge-gate`，来源选 GitHub Actions。**不要**勾 Require branches to be up to date before merging：勾了之后主干每动一次，闸门的合并就会被拒；而把主干合进分支又会产生新提交，评审回执跟着作废。
+- 勾上 Require status checks to pass，Add checks 里填 `merge-gate`，来源选 GitHub Actions（选不到的话，先让任意一个 PR 跑出一次 `merge-gate` 状态再来加）。**不要**勾 Require branches to be up to date before merging：勾了之后主干每动一次，闸门的合并就会被拒；而把主干合进分支又会产生新提交，评审回执跟着作废。
 
 加上之后：
 
-- 直接推主干会被拒，只改文档也要走 PR（测试过了闸门自己合，不用评审）。
+- 直接推主干会被拒（除非推的那个提交本来就带着闸门放行的状态），只改文档也要走 PR（测试过了闸门自己合，不用评审）。
 - 状态不是 `success` 就调合并接口会被拒。
 - 自己用令牌给提交写一个 `merge-gate: success` 不算，规则只认 GitHub Actions 写的。
 - 它拦不住的是存心造假：有推送权限的人可以在分支里放一个自己的 workflow，让 GitHub Actions 替他写出一个 `merge-gate: success`。这和编一张评审回执是一回事——这套东西防的是忘，不是防存心骗。外来的人做不到：fork 来的 PR 拿到的令牌是只读的。
@@ -160,7 +160,8 @@ GitHub 上打开本仓库 → Settings → Rules → Rulesets → New ruleset �
 | 文件 | 干什么 |
 |---|---|
 | `.github/workflows/tests.yml` | 全套测试（`tests`）和闸门自测（`gate-selftest`）；主干红了开告警 |
-| `.github/workflows/merge-gate.yml` | `decide`：判 PR、写状态、合并；`audit`：事后核对（推主干时 + 每天定时） |
+| `.github/workflows/merge-gate.yml` | `decide`：判 PR、写状态、合并；`audit`：推主干时的事后核对 |
+| `.github/workflows/merge-gate-daily.yml` | 每天定时的事后核对 |
 | `.github/gate/gate.config.json` 里的 `auditBaseline` | 装闸门时主干的那个提交。定时核对不看它和它之前的（那时还没有闸门） |
 | `.github/gate/gate.mjs` | 全部判定逻辑，零依赖。`decide` 永远跑主干上的这一份，不执行 PR 里的代码 |
 | `.github/gate/gate.selftest.mjs` | 自测：`node --test .github/gate/gate.selftest.mjs`（纯函数单测 + 对着假的 GitHub 接口把命令行真跑一遍） |
@@ -181,8 +182,8 @@ GitHub 上打开本仓库 → Settings → Rules → Rulesets → New ruleset �
 - **回执靠诚实。** 仓库主人和所有 agent 在 GitHub 上是同一个账号，机器分不出「独立评审人」和「写代码的人」，只能要求有这张对着当前提交的回执。它拦得住「忘了」，拦不住「故意编」。
 - **主干还没有硬锁**，见上面「绕过去会怎样」。等仓库主人加上规则之后才是「进不来」。
 - **事后核对（以及将来的硬锁）认的是「GitHub Actions 写的状态」，不是「闸门写的状态」。** 有推送权限的人能用自己分支里的 workflow 造一个出来，核对分不出来。同上：防忘，不防骗。
-- **事后核对在推主干那一刻用的 workflow 是刚推上来的那份**（GitHub 的机制，改不了）。脚本和配置用的是推送之前主干上的，但一次没过闸的推送如果把 `merge-gate.yml` 本身改坏，当场那次核对就可能不跑；每天的定时核对是剩下的防线。
-- **定时核对会自己停。** 公开仓库 60 天没有任何活动，GitHub 会把定时任务停掉，而且不会自己恢复（要到仓库的 Actions 页面手动重新打开）。推主干那一刻的核对不受影响，只是少了每天那次兜底。
+- **核对用的 workflow 文件自己被改坏，没有自动的兜底。** 推主干那一刻的核对，用的 workflow 是刚推上来的那份（GitHub 的机制，改不了；脚本和配置用的是推送之前主干上的）。每日核对用的也是主干上当前的 `merge-gate-daily.yml`、脚本和配置。所以一次没过闸的推送如果把这些文件改坏或改松，两道核对都可能跟着失效。这种改动会留在提交历史里，要靠人看见。
+- **每日核对会被 GitHub 停用。** 公开仓库 60 天没有任何活动，GitHub 会停用带定时任务的 workflow，而且不会自己恢复。所以每日核对单独放在 `merge-gate-daily.yml` 里，停也只停它，判 PR 和推主干时的核对不受牵连。仓库闲置很久后再开工，先到 Actions 页面看 `merge-gate-daily` 是不是被停了，停了就手动打开。
 - **依赖版本不固定。** 本仓库不入库 `package-lock.json`，CI 每次 `npm install` 装到的是当时最新的兼容版本，所以「昨天绿、今天红」可能是依赖变了而不是代码变了。
 - **测试由 PR 自己的 `tests.yml` 和 `package.json` 定义。** PR 可以把测试改松；防线是评审回执里的 `tests_not_weakened` 和 `gate_change_reviewed`。
 - 测试结果是按提交号认的，不分「是对着哪个目标分支跑的」。PR 改目标分支时闸门会先停下等重跑，但改完的头几秒里如果正好有人在这个 PR 上发评论，可能读到旧结果。实际很难碰到，记在这里。
