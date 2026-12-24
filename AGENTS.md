@@ -1,0 +1,35 @@
+# AGENTS.md — menxia-mcp
+
+门下的 agent 侧 MCP server。它是什么、为什么做、七个工具各干什么，看 [README.zh-CN.md](README.zh-CN.md) 和 [SPEC.zh-CN.md](SPEC.zh-CN.md)。这一页只写在这个仓库里干活的规矩。
+
+## 测试命令
+
+```bash
+npm install                           # 本仓不入库 package-lock.json
+npm test                              # tsc + vitest（末尾还会打印里程碑和对照表，不影响结果）
+node --test scripts/test-prepush.mjs  # pre-push 旧词闸门的测试
+node --test scripts/gate/gate.selftest.mjs   # 合并闸自测
+npm run acceptance                    # 实机验收：打真实的 GitHub，要本机 gh 登录；CI 里不跑
+```
+
+CI（`.github/workflows/tests.yml`）在每个 PR 上跑前四条。**加了新的测试套件，记得在 `tests.yml` 里加一步。**
+
+## 合并：走合并闸，不要自己合
+
+**全套测试没过、或没有独立评审回执，PR 合不进主干；两样齐了机器自动合并。** 完整说明和回执格式在 [docs/MERGE-GATE.md](docs/MERGE-GATE.md)，动手开 PR 前读一遍。最短版本：
+
+1. 开 PR（没准备好就开草稿），等 `tests`、`gate-selftest` 变绿。
+2. 让一个没参与编写的独立评审 agent 评，改完「必须改」。
+3. 对着最终提交贴评审回执（`node scripts/gate/gate.mjs receipt review …` 生成）。回执后再推提交，回执作废。
+4. PR 转成正式，等闸门自己合并。
+5. 该手动合并的只有一种情况：状态 `merge-gate` 已经是 `success`，但说明里写着「请手动合并」（PR 改了 `.github/workflows/`，或 GitHub 没让机器合）。合的时候自己写合并说明，细节见 MERGE-GATE.md。
+
+这个仓库是公开的，主干上有 GitHub 的硬锁：没有 `merge-gate: success`，直接推主干和调合并接口都会被拒，只改文档也要走 PR。
+
+提交说明里不要出现跳过 CI 的标记，提到它也不行（GitHub 会照办，这个提交就没有测试了）。
+
+## 规矩
+
+- **`scripts/gate/gate.mjs` 和 `gate.selftest.mjs` 是从 menxia-service 原样拷来的。** 要改判定逻辑先在那边改，评审合并后拷过来，不要在这里单独改。
+- 用词守 `.githooks/pre-push` 的旧词闸门（启用：`git config core.hooksPath .githooks`）。
+- 文档成对：`X.md`（英文）+ `X.zh-CN.md`。例外是这一页和 `docs/MERGE-GATE.md`，它们是写给在本仓库干活的 agent 的规矩，只有中文。

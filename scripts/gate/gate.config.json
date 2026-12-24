@@ -1,0 +1,4 @@
+{
+  "requiredChecks": ["tests", "gate-selftest"],
+  "auditBaseline": "bf6f15380620aa9da81de6d1973c95df1b335b48"
+}
