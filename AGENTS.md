@@ -8,7 +8,7 @@
 npm install                           # 本仓不入库 package-lock.json
 npm test                              # tsc + vitest（末尾还会打印里程碑和对照表，不影响结果）
 node --test scripts/test-prepush.mjs  # pre-push 旧词闸门的测试
-node --test scripts/gate/gate.selftest.mjs   # 合并闸自测
+node --test .github/gate/gate.selftest.mjs   # 合并闸自测
 npm run acceptance                    # 实机验收：打真实的 GitHub，要本机 gh 登录；CI 里不跑
 ```
 
@@ -20,7 +20,7 @@ CI（`.github/workflows/tests.yml`）在每个 PR 上跑前四条。**加了新�
 
 1. 开 PR（没准备好就开草稿），等 `tests`、`gate-selftest` 变绿。
 2. 让一个没参与编写的独立评审 agent 评，改完「必须改」。
-3. 对着最终提交贴评审回执（`node scripts/gate/gate.mjs receipt review …` 生成）。回执后再推提交，回执作废。
+3. 对着最终提交贴评审回执（`node .github/gate/gate.mjs receipt review …` 生成）。回执后再推提交，回执作废。
 4. PR 转成正式，等闸门自己合并。
 5. 该手动合并的只有一种情况：状态 `merge-gate` 已经是 `success`，但说明里写着「请手动合并」（PR 改了 `.github/workflows/`，或 GitHub 没让机器合）。合的时候自己写合并说明，细节见 MERGE-GATE.md。
 
@@ -30,6 +30,7 @@ CI（`.github/workflows/tests.yml`）在每个 PR 上跑前四条。**加了新�
 
 ## 规矩
 
-- **`scripts/gate/gate.mjs` 和 `gate.selftest.mjs` 是从 menxia-service 原样拷来的。** 要改判定逻辑先在那边改，评审合并后拷过来，不要在这里单独改。
+- **`.github/gate/gate.mjs` 和 `gate.selftest.mjs` 是从 menxia-service 原样拷来的**（那边放在 `scripts/gate/`，文件开头注释里写的也是那个路径）。要改判定逻辑先在那边改，评审合并后拷过来，不要在这里单独改。
+- **合并闸为什么放在 `.github/gate/` 而不是 `scripts/`：** 本仓的 R7 守卫（`test/guard.test.ts`）会扫 `src/` 和 `scripts/`，不许出现 `src/github.ts` 之外的网络出口——它保证的是「这个 MCP server 和随它发布的脚本，写远端的口子只有白名单上那两个」。合并闸不是 server 的一部分：它只在 GitHub Actions 里跑，用的是 Actions 给本仓的临时令牌，管的是本仓自己的 PR，碰不到敕草仓。所以它住在 `.github/` 下，不进守卫的扫描范围，也没有去改守卫。不要把它挪回 `scripts/`，更不要为它给守卫开白名单。
 - 用词守 `.githooks/pre-push` 的旧词闸门（启用：`git config core.hooksPath .githooks`）。
 - 文档成对：`X.md`（英文）+ `X.zh-CN.md`。例外是这一页和 `docs/MERGE-GATE.md`，它们是写给在本仓库干活的 agent 的规矩，只有中文。

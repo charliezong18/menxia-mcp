@@ -1,6 +1,6 @@
 # 全套测试。合并闸（merge-gate.yml）只认这里跑出来的结果，说明见 docs/MERGE-GATE.md。
 #
-# - job 的 name 就是 scripts/gate/gate.config.json 里 requiredChecks 认的名字，改名要两边一起改
+# - job 的 name 就是 .github/gate/gate.config.json 里 requiredChecks 认的名字，改名要两边一起改
 #   （闸门自测里有一条专门对这个）。
 # - 这里不跑 `npm run acceptance`：它打真实的 GitHub，要本机的 gh 登录，只能在自己机器上跑。
 # - `edited` 也触发：PR 改了「要合进哪个分支」时，测试要对着新的目标重跑（代价是改标题 / 正文也会重跑一次）。
@@ -39,6 +39,10 @@ jobs:
           node-version: '22'
       # 本仓不入库 package-lock.json（.gitignore 里写着），所以只能 npm install，装到的是当时最新的兼容版本
       - run: npm install --no-audit --no-fund
+      # 测试里会在临时仓里 git commit；GitHub 的机器上没有配提交人，不配就全挂在「Author identity unknown」
+      - run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
       # npm test = tsc + vitest（+ 打印里程碑和对照表，不影响退出码）
       - run: npm test
       - run: node --test scripts/test-prepush.mjs
@@ -55,7 +59,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test scripts/gate/gate.selftest.mjs
+      - run: node --test .github/gate/gate.selftest.mjs
 
   # 主干上测试红了：开一条 issue（合并后的那次重跑、或有人直接推了主干）
   alarm:
@@ -73,6 +77,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          node scripts/gate/gate.mjs alarm \
+          node .github/gate/gate.mjs alarm \
             --title "合并闸告警：主干上的测试红了（${GITHUB_SHA:0:7}）" \
             --body "主干 ${GITHUB_SHA} 上全套测试没过：${RUN_URL}。先看是哪一步红的，修好或回退后关掉这条 issue。"

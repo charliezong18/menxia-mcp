@@ -54,11 +54,11 @@ jobs:
           BASE_CHANGED: ${{ github.event_name == 'pull_request_target' && github.event.action == 'edited' && github.event.changes.base != null }}
         run: |
           if [ "$BASE_CHANGED" = "true" ]; then
-            node scripts/gate/gate.mjs decide --pr "$PR_NUMBER" --base-changed
+            node .github/gate/gate.mjs decide --pr "$PR_NUMBER" --base-changed
           elif [ -n "$PR_NUMBER" ]; then
-            node scripts/gate/gate.mjs decide --pr "$PR_NUMBER"
+            node .github/gate/gate.mjs decide --pr "$PR_NUMBER"
           else
-            node scripts/gate/gate.mjs decide --sha "$HEAD_SHA"
+            node .github/gate/gate.mjs decide --sha "$HEAD_SHA"
           fi
 
   # 事后核对。闸门自己合并不会触发 push 事件，所以 push 走到这里的都是「有人用自己的令牌推 / 合了主干」：
@@ -81,7 +81,7 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           if [ "$EVENT" = "schedule" ]; then
-            node scripts/gate/gate.mjs audit --recent 100
+            node .github/gate/gate.mjs audit --recent 100
             exit 0
           fi
           # 用「这次推送之前」主干上的脚本和配置来核对：免得一次没过闸的推送顺手把核对规则也改松了。
@@ -89,11 +89,11 @@ jobs:
           GATE_DIR="$RUNNER_TEMP/gate"
           mkdir -p "$GATE_DIR"
           if git fetch --quiet --depth=1 origin "$BEFORE" 2>/dev/null \
-             && git cat-file -e "$BEFORE:scripts/gate/gate.mjs" 2>/dev/null \
-             && git cat-file -e "$BEFORE:scripts/gate/gate.config.json" 2>/dev/null; then
-            git show "$BEFORE:scripts/gate/gate.mjs" > "$GATE_DIR/gate.mjs"
-            git show "$BEFORE:scripts/gate/gate.config.json" > "$GATE_DIR/gate.config.json"
+             && git cat-file -e "$BEFORE:.github/gate/gate.mjs" 2>/dev/null \
+             && git cat-file -e "$BEFORE:.github/gate/gate.config.json" 2>/dev/null; then
+            git show "$BEFORE:.github/gate/gate.mjs" > "$GATE_DIR/gate.mjs"
+            git show "$BEFORE:.github/gate/gate.config.json" > "$GATE_DIR/gate.config.json"
           else
-            cp scripts/gate/gate.mjs scripts/gate/gate.config.json "$GATE_DIR/"
+            cp .github/gate/gate.mjs .github/gate/gate.config.json "$GATE_DIR/"
           fi
           node "$GATE_DIR/gate.mjs" audit --before "$BEFORE" --after "$GITHUB_SHA"

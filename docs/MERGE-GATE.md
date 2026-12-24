@@ -30,7 +30,7 @@
 
 - `AGENTS.md`、`CLAUDE.md`、`docs/MERGE-GATE.md`（它们是给 agent 的规矩）；
 - 别处的 `.md`（可能是运行时会读的提示词或技能，改它等于改行为）；
-- 闸门自己的文件（`.github/`、`scripts/gate/`）。
+- 闸门自己的文件（`.github/`、`.github/gate/`）。
 
 ## 评审回执怎么写
 
@@ -54,7 +54,7 @@
 让脚本替你生成更稳（每一项都要你明确给出，脚本不替你默认「通过」；它会顺手检查格式过不过得了闸）：
 
 ```bash
-node scripts/gate/gate.mjs receipt review --base main --verdict pass \
+node .github/gate/gate.mjs receipt review --base main --verdict pass \
   --reviewer "Claude Opus 子代理，全新上下文" --author "Claude Fable 云端会话" \
   --must-fix-open 0 --tests-not-weakened yes \
   --notes "看了 src/…；提了 2 条必须改，已在 abc1234 修掉"
@@ -72,7 +72,7 @@ node scripts/gate/gate.mjs receipt review --base main --verdict pass \
 | `reviewer` / `author` | 都要写，而且不能是同一个 | 自己评自己不算独立评审 |
 | `must_fix_open` | `0` | 还有必须改的没改完，不能合 |
 | `tests_not_weakened` | `yes` | 评审人确认过：这次改动没有删测试、跳过测试、把断言改松 |
-| `gate_change_reviewed` | 只有改了 `.github/` 或 `scripts/gate/` 时要写 `yes` | 改闸门自己的规则，评审人必须明确看过 |
+| `gate_change_reviewed` | 只有改了 `.github/` 或 `.github/gate/` 时要写 `yes` | 改闸门自己的规则，评审人必须明确看过 |
 
 同一个提交贴了多张回执时，以**最后发的那张**为准（所以评审人后来发现问题，再贴一张 `changes_required` 就能拦住）。
 
@@ -141,17 +141,17 @@ gh api repos/charliezong18/menxia-mcp/commits/<头提交>/status \
 |---|---|
 | `.github/workflows/tests.yml` | 全套测试（`tests`）和闸门自测（`gate-selftest`）；主干红了开告警 |
 | `.github/workflows/merge-gate.yml` | `decide`：判 PR、写状态、合并；`audit`：事后核对（推主干时 + 每天定时） |
-| `scripts/gate/gate.config.json` 里的 `auditBaseline` | 装闸门时主干的那个提交。定时核对不看它和它之前的（那时还没有闸门） |
-| `scripts/gate/gate.mjs` | 全部判定逻辑，零依赖。`decide` 永远跑主干上的这一份，不执行 PR 里的代码 |
-| `scripts/gate/gate.selftest.mjs` | 自测：`node --test scripts/gate/gate.selftest.mjs`（纯函数单测 + 对着假的 GitHub 接口把命令行真跑一遍） |
-| `scripts/gate/gate.config.json` | 本仓库的配置：哪些检查必须绿 |
+| `.github/gate/gate.config.json` 里的 `auditBaseline` | 装闸门时主干的那个提交。定时核对不看它和它之前的（那时还没有闸门） |
+| `.github/gate/gate.mjs` | 全部判定逻辑，零依赖。`decide` 永远跑主干上的这一份，不执行 PR 里的代码 |
+| `.github/gate/gate.selftest.mjs` | 自测：`node --test .github/gate/gate.selftest.mjs`（纯函数单测 + 对着假的 GitHub 接口把命令行真跑一遍） |
+| `.github/gate/gate.config.json` | 本仓库的配置：哪些检查必须绿 |
 | GitHub 上的 ruleset「merge-gate」 | 硬锁：主干要求 `merge-gate` 状态（只认 GitHub Actions 写的），不许强推、不许删 |
 
-`gate.mjs` 和 `gate.selftest.mjs` 是从 menxia-service 原样拷来的（逐字相同），只有 `gate.config.json` 和 `tests.yml` 各仓库不同。**改判定逻辑先在 menxia-service 改，评审合并后原样拷过来，不要在这里单独改。**
+`gate.mjs` 和 `gate.selftest.mjs` 是从 menxia-service 原样拷来的（逐字相同；那边放在 `scripts/gate/`，本仓放在 `.github/gate/`，原因见 AGENTS.md），只有 `gate.config.json` 和 `tests.yml` 各仓库不同。**改判定逻辑先在 menxia-service 改，评审合并后原样拷过来，不要在这里单独改。**
 
 ## 改闸门自己
 
-- 改 `scripts/gate/**` 或 `.github/**` 的 PR：回执要多写一行 `gate_change_reviewed: yes`。
+- 改 `.github/gate/**` 或 `.github/**` 的 PR：回执要多写一行 `gate_change_reviewed: yes`。
 - PR 里对 `gate.mjs` 的改动不会用来判这个 PR 自己（判它的是主干上的旧版本），合并后才生效。所以新规则要靠自测证明它是对的。
 - 给测试加一个新的 job、或改 job 的名字：`tests.yml` 里的 `name` 和 `gate.config.json` 的 `requiredChecks` 要一起改，否则闸门会一直等一个不存在的检查（自测里有一条专门对这个）。
 - 仓库里加了新的测试套件，要在 `tests.yml` 里加一步，否则「全套测试」就不全了。
