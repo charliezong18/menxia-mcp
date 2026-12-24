@@ -120,23 +120,40 @@ gh api repos/charliezong18/menxia-mcp/commits/<头提交>/status \
 
 ## 绕过去会怎样
 
-这个仓库是公开的，所以 GitHub 免费就给上了硬锁：主干上有一条规则（ruleset「merge-gate」），**头提交上没有 GitHub Actions 写的 `merge-gate: success` 状态，就合不进去、也推不进去**，仓库主人也不例外（没有设例外名单）。
+**现状：主干上还没有硬锁。** 这个仓库是公开的，GitHub 免费就能加一条规则把主干锁住，但装闸门的云端会话没有改仓库设置的权限（接口直接拒绝），这一步要仓库主人自己做，做法在本节末尾。
 
-所以「忘了」和「图省事」在这里都过不去：
+在加上之前，技术上仍然可以用令牌直接合并或直接推主干。靠的是**事后核对**（`audit`）：
 
-- 直接推主干：被拒。只改文档也要走 PR（测试过了闸门自己合，不用评审）。
-- 状态不是 `success` 就调合并接口：被拒。
-- 自己用令牌给提交写一个 `merge-gate: success`：不算，规则只认 GitHub Actions 写的。
+- 每次有人用自己的令牌推了 / 合了主干，立刻核对这些提交：对应的 PR 有没有被闸门放行过；没走 PR 的，是不是只动了文档。
+- 每天再定时把主干最新的 100 个提交核对一遍（往回看到装闸门的那个提交为止），兜住当时没核对成的（比如提交说明里带跳过 CI 的标记，GitHub 就不会触发任何检查）。
+- 发现没过闸的，开一条 issue「合并闸告警：有改动没过闸就进了主干」，GitHub 会发邮件给仓库主人；同一个提交只报一次。
 
-它拦不住的是存心造假：有推送权限的人可以在分支里放一个自己的 workflow，让 GitHub Actions 替他写出一个 `merge-gate: success`。这和编一张评审回执是一回事——这套东西防的是忘，不是防存心骗（见文末「已知的不足」）。外来的人做不到：fork 来的 PR 拿到的令牌是只读的。
+也就是说：**代码没走闸门进了主干，一般当场、最迟一天内会被看见。**（极端情况除外：一次悄悄推进去 100 个以上的提交，定时核对只看得到最新的 100 个。）真有不得不绕的时候，绕完在那条告警 issue 里写清楚为什么、之后补了什么，再关掉。
 
-真要拆锁（比如闸门自己坏了、把所有 PR 都卡住），只能由仓库主人在 GitHub 的 Settings → Rules 里停掉那条规则。那是仓库主人的决定，agent 不要去动。
+两点老实话：
 
-那条规则里**不要打开「分支必须是最新的」**：打开之后主干每动一次，闸门的合并就会被拒；而把主干合进分支又会产生新提交，评审回执跟着作废。
+- **只改文档（上面说的那个窄范围）直接推主干，核对不会报**——这是故意放行的，和「只改文档的 PR 不要评审」一致。
+- 核对是事后的：它保证「看得见」，不保证「进不来」。
 
-事后核对（`audit`）在这里是第二道保险：每次有人推主干时、以及每天定时，核对主干上的提交是不是都过了闸，没过的开 issue。有硬锁在，它正常情况下不会报。
+合并后闸门还会让测试在主干上再跑一遍；红了同样开告警 issue（「主干上的测试红了」）。
 
-合并后闸门还会让测试在主干上再跑一遍；红了开告警 issue（「主干上的测试红了」）。
+### 加硬锁的做法（仓库主人做一次）
+
+GitHub 上打开本仓库 → Settings → Rules → Rulesets → New ruleset → New branch ruleset：
+
+- Ruleset name：`merge-gate`；Enforcement status：Active；Bypass list：留空。
+- Target branches：Include default branch。
+- 勾上 Restrict deletions、Block force pushes。
+- 勾上 Require status checks to pass，Add checks 里填 `merge-gate`，来源选 GitHub Actions。**不要**勾 Require branches to be up to date before merging：勾了之后主干每动一次，闸门的合并就会被拒；而把主干合进分支又会产生新提交，评审回执跟着作废。
+
+加上之后：
+
+- 直接推主干会被拒，只改文档也要走 PR（测试过了闸门自己合，不用评审）。
+- 状态不是 `success` 就调合并接口会被拒。
+- 自己用令牌给提交写一个 `merge-gate: success` 不算，规则只认 GitHub Actions 写的。
+- 它拦不住的是存心造假：有推送权限的人可以在分支里放一个自己的 workflow，让 GitHub Actions 替他写出一个 `merge-gate: success`。这和编一张评审回执是一回事——这套东西防的是忘，不是防存心骗。外来的人做不到：fork 来的 PR 拿到的令牌是只读的。
+
+加完请把本节开头的「现状」改掉，并用一个真实的 PR 试一次：没有回执时合并接口应当被拒，贴了回执闸门应当照常合并。
 
 ## 这套东西由什么组成
 
@@ -148,7 +165,6 @@ gh api repos/charliezong18/menxia-mcp/commits/<头提交>/status \
 | `.github/gate/gate.mjs` | 全部判定逻辑，零依赖。`decide` 永远跑主干上的这一份，不执行 PR 里的代码 |
 | `.github/gate/gate.selftest.mjs` | 自测：`node --test .github/gate/gate.selftest.mjs`（纯函数单测 + 对着假的 GitHub 接口把命令行真跑一遍） |
 | `.github/gate/gate.config.json` | 本仓库的配置：哪些检查必须绿 |
-| GitHub 上的 ruleset「merge-gate」 | 硬锁：主干要求 `merge-gate` 状态（只认 GitHub Actions 写的），不许强推、不许删 |
 
 `gate.mjs` 和 `gate.selftest.mjs` 是从 menxia-service 原样拷来的（逐字相同；那边放在 `scripts/gate/`，本仓放在 `.github/gate/`，原因见 AGENTS.md），只有 `gate.config.json` 和 `tests.yml` 各仓库不同。**改判定逻辑先在 menxia-service 改，评审合并后原样拷过来，不要在这里单独改。**
 
@@ -163,7 +179,9 @@ gh api repos/charliezong18/menxia-mcp/commits/<头提交>/status \
 ## 已知的不足
 
 - **回执靠诚实。** 仓库主人和所有 agent 在 GitHub 上是同一个账号，机器分不出「独立评审人」和「写代码的人」，只能要求有这张对着当前提交的回执。它拦得住「忘了」，拦不住「故意编」。
-- **硬锁认的是「GitHub Actions 写的状态」，不是「闸门写的状态」。** 有推送权限的人能用自己分支里的 workflow 造一个出来，事后核对也分不出来。同上：防忘，不防骗。
+- **主干还没有硬锁**，见上面「绕过去会怎样」。等仓库主人加上规则之后才是「进不来」。
+- **事后核对（以及将来的硬锁）认的是「GitHub Actions 写的状态」，不是「闸门写的状态」。** 有推送权限的人能用自己分支里的 workflow 造一个出来，核对分不出来。同上：防忘，不防骗。
+- **事后核对在推主干那一刻用的 workflow 是刚推上来的那份**（GitHub 的机制，改不了）。脚本和配置用的是推送之前主干上的，但一次没过闸的推送如果把 `merge-gate.yml` 本身改坏，当场那次核对就可能不跑；每天的定时核对是剩下的防线。
 - **定时核对会自己停。** 公开仓库 60 天没有任何活动，GitHub 会把定时任务停掉，而且不会自己恢复。有硬锁在，这不影响「合不进去」，只是少了每天那次兜底。
 - **依赖版本不固定。** 本仓库不入库 `package-lock.json`，CI 每次 `npm install` 装到的是当时最新的兼容版本，所以「昨天绿、今天红」可能是依赖变了而不是代码变了。
 - **测试由 PR 自己的 `tests.yml` 和 `package.json` 定义。** PR 可以把测试改松；防线是评审回执里的 `tests_not_weakened` 和 `gate_change_reviewed`。
