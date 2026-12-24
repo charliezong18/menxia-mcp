@@ -30,7 +30,7 @@ jobs:
       - name: 手动触发只许在主干上
         if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
         run: exit 1
-      # 完整历史：pre-push 的测试要在临时仓里造提交，vitest 里也有读历史的用例
+      # 取完整历史：现在的测试都是自己造临时仓，用不到；留着是防以后加了读历史的测试在浅克隆下出怪错（门下网页仓吃过这个亏）
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

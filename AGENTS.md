@@ -31,6 +31,6 @@ CI（`.github/workflows/tests.yml`）在每个 PR 上跑前四条。**加了新�
 ## 规矩
 
 - **`.github/gate/gate.mjs` 和 `gate.selftest.mjs` 是从 menxia-service 原样拷来的**（那边放在 `scripts/gate/`，文件开头注释里写的也是那个路径）。要改判定逻辑先在那边改，评审合并后拷过来，不要在这里单独改。
-- **合并闸为什么放在 `.github/gate/` 而不是 `scripts/`：** 本仓的 R7 守卫（`test/guard.test.ts`）会扫 `src/` 和 `scripts/`，不许出现 `src/github.ts` 之外的网络出口——它保证的是「这个 MCP server 和随它发布的脚本，写远端的口子只有白名单上那两个」。合并闸不是 server 的一部分：它只在 GitHub Actions 里跑，用的是 Actions 给本仓的临时令牌，管的是本仓自己的 PR，碰不到敕草仓。所以它住在 `.github/` 下，不进守卫的扫描范围，也没有去改守卫。不要把它挪回 `scripts/`，更不要为它给守卫开白名单。
+- **合并闸为什么放在 `.github/gate/` 而不是 `scripts/`：** 本仓的 R7 守卫（`test/guard.test.ts`）会扫 `src/` 和 `scripts/`，不许出现 `src/github.ts` 之外的网络出口——它是一道辅助检查，帮着守住「这个 MCP server 和随它发布的脚本，写远端只走 `src/github.ts` 白名单上的那几条路」（真正的拦截在 `src/github.ts` 运行时）。合并闸不是 server 的一部分：它只在 GitHub Actions 里跑，用的是 Actions 给本仓的临时令牌，管的是本仓自己的 PR，碰不到敕草仓。所以它住在 `.github/` 下，不进守卫的扫描范围，也没有去改守卫。不要把它挪回 `scripts/`，更不要为它给守卫开白名单。
 - 用词守 `.githooks/pre-push` 的旧词闸门（启用：`git config core.hooksPath .githooks`）。
-- 文档成对：`X.md`（英文）+ `X.zh-CN.md`。例外是这一页和 `docs/MERGE-GATE.md`，它们是写给在本仓库干活的 agent 的规矩，只有中文。
+- 面向读者的文档成对：`X.md`（英文）+ `X.zh-CN.md`。这一页和 `docs/MERGE-GATE.md` 是写给在本仓库干活的 agent 的规矩，只有中文。
