@@ -1,0 +1,82 @@
+# 全套测试。合并闸（merge-gate.yml）只认这里跑出来的结果，说明见 docs/MERGE-GATE.md。
+#
+# - job 的 name 就是 .github/gate/gate.config.json 里 requiredChecks 认的名字，改名要两边一起改
+#   （闸门自测里有一条专门对这个）。
+# - 这里不跑 `npm run acceptance`：它打真实的 GitHub，要本机的 gh 登录，只能在自己机器上跑。
+# - `edited` 也触发：PR 改了「要合进哪个分支」时，测试要对着新的目标重跑（代价是改标题 / 正文也会重跑一次）。
+name: tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # 手动触发只许在主干上：在分支上手动跑出来的绿，不能拿来顶替 PR 自己那次（对着合并结果跑的）测试
+      - name: 手动触发只许在主干上
+        if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: exit 1
+      # 取完整历史：现在的测试都是自己造临时仓，用不到；留着是防以后加了读历史的测试在浅克隆下出怪错（门下网页仓吃过这个亏）
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # 本仓不入库 package-lock.json（.gitignore 里写着），所以只能 npm install，装到的是当时最新的兼容版本
+      - run: npm install --no-audit --no-fund
+      # 测试里会在临时仓里 git commit；GitHub 的机器上没有配提交人，不配就全挂在「Author identity unknown」
+      - run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+      # npm test = tsc + vitest（+ 打印里程碑和对照表，不影响退出码）
+      - run: npm test
+      - run: node --test scripts/test-prepush.mjs
+
+  gate-selftest:
+    name: gate-selftest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 手动触发只许在主干上
+        if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test .github/gate/gate.selftest.mjs
+
+  # 主干上测试红了：开一条 issue（合并后的那次重跑、或有人直接推了主干）
+  alarm:
+    name: alarm
+    needs: [tests, gate-selftest]
+    if: failure() && github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node .github/gate/gate.mjs alarm \
+            --title "合并闸告警：主干上的测试红了（${GITHUB_SHA:0:7}）" \
+            --body "主干 ${GITHUB_SHA} 上全套测试没过：${RUN_URL}。先看是哪一步红的，修好或回退后关掉这条 issue。"
