@@ -42,8 +42,8 @@
 - head_sha: （被评审的那个提交，40 位完整提交号）
 - base: main
 - verdict: pass
-- reviewer: （谁评的，例如：Claude Opus 子代理，全新上下文）
-- author: （谁写的，例如：Claude Fable 云端会话）
+- reviewer: （谁评的，例如：独立评审子代理，全新上下文）
+- author: （谁写的，例如：写代码的云端会话）
 - must_fix_open: 0
 - tests_not_weakened: yes
 
@@ -54,7 +54,7 @@
 
 ```bash
 node .github/gate/gate.mjs receipt review --base main --verdict pass \
-  --reviewer "Claude Opus 子代理，全新上下文" --author "Claude Fable 云端会话" \
+  --reviewer "独立评审子代理，全新上下文" --author "写代码的云端会话" \
   --must-fix-open 0 --tests-not-weakened yes \
   --notes "看了 src/…；提了 2 条必须改，已在 abc1234 修掉"
 ```
