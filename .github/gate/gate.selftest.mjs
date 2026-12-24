@@ -47,8 +47,8 @@ const reviewBody = (over = {}) =>
     head_sha: SHA_A,
     base: "main",
     verdict: "pass",
-    reviewer: "Claude Opus 子代理（全新上下文）",
-    author: "Claude Fable 云端会话",
+    reviewer: "独立评审子代理（全新上下文）",
+    author: "写代码的云端会话",
     must_fix_open: "0",
     tests_not_weakened: "yes",
     ...over,
@@ -289,7 +289,7 @@ test("评审：结论不是通过 / 还有必改 → 不过", () => {
 });
 
 test("评审：评审人和写的人是同一个 → 不算独立", () => {
-  const r = evaluateReceipt("review", rv({ reviewer: "Claude Fable 云端会话" }), SHA_A, opts());
+  const r = evaluateReceipt("review", rv({ reviewer: "写代码的云端会话" }), SHA_A, opts());
   assert.equal(r.ok, false);
   assert.match(r.reason, /独立/);
   assert.equal(evaluateReceipt("review", rv({ reviewer: "" }), SHA_A, opts()).ok, false);
@@ -299,10 +299,10 @@ test("评审：评审人和写的人是同一个 → 不算独立", () => {
 test("评审：模板占位没填（<谁评的>）等于没写", () => {
   assert.equal(evaluateReceipt("review", rv({ reviewer: "<谁评的>" }), SHA_A, opts()).ok, false);
   assert.equal(evaluateReceipt("review", rv({ author: "＜谁写的＞" }), SHA_A, opts()).ok, false);
-  assert.equal(evaluateReceipt("review", rv({ reviewer: "（谁评的，例如：Claude Opus 子代理，全新上下文）" }), SHA_A, opts()).ok, false);
+  assert.equal(evaluateReceipt("review", rv({ reviewer: "（谁评的，例如：独立评审子代理，全新上下文）" }), SHA_A, opts()).ok, false);
   // 正常的名字里带括号不受影响
-  assert.equal(evaluateReceipt("review", rv({ reviewer: "Claude Opus（全新上下文）" }), SHA_A, opts()).ok, true);
-  assert.equal(evaluateReceipt("review", rv({ reviewer: "(Opus) 子代理 (全新)" }), SHA_A, opts()).ok, true);
+  assert.equal(evaluateReceipt("review", rv({ reviewer: "评审子代理（全新上下文）" }), SHA_A, opts()).ok, true);
+  assert.equal(evaluateReceipt("review", rv({ reviewer: "(评审) 子代理 (全新)" }), SHA_A, opts()).ok, true);
 });
 
 test("评审：必须声明查过「测试没被删、没被关」", () => {

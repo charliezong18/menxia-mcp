@@ -16,7 +16,7 @@ CI（`.github/workflows/tests.yml`）在每个 PR 上跑前四条。**加了新�
 
 ## 合并：走合并闸，不要自己合
 
-**全套测试没过、或没有独立评审回执，PR 合不进主干；两样齐了机器自动合并。** 完整说明和回执格式在 [docs/MERGE-GATE.md](docs/MERGE-GATE.md)，动手开 PR 前读一遍。最短版本：
+**全套测试没过、或没有独立评审回执，闸门不会合并；两样齐了机器自动合并。** 完整说明和回执格式在 [docs/MERGE-GATE.md](docs/MERGE-GATE.md)，动手开 PR 前读一遍。最短版本：
 
 1. 开 PR（没准备好就开草稿），等 `tests`、`gate-selftest` 变绿。
 2. 让一个没参与编写的独立评审 agent 评，改完「必须改」。
@@ -24,7 +24,7 @@ CI（`.github/workflows/tests.yml`）在每个 PR 上跑前四条。**加了新�
 4. PR 转成正式，等闸门自己合并。
 5. 该手动合并的只有一种情况：状态 `merge-gate` 已经是 `success`，但说明里写着「请手动合并」（PR 改了 `.github/workflows/`，或 GitHub 没让机器合）。合的时候自己写合并说明，细节见 MERGE-GATE.md。
 
-这个仓库是公开的，主干上有 GitHub 的硬锁：没有 `merge-gate: success`，直接推主干和调合并接口都会被拒，只改文档也要走 PR。
+**不要自己点合并，不要把代码直接推 main。** 主干上现在还没有 GitHub 的硬锁（要仓库主人在设置里加，做法见 MERGE-GATE.md「加硬锁的做法」），所以技术上推得进去，但代码改动会被事后核对抓到并开告警 issue。
 
 提交说明里不要出现跳过 CI 的标记，提到它也不行（GitHub 会照办，这个提交就没有测试了）。
 

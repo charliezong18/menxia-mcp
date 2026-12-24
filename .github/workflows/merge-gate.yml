@@ -16,10 +16,8 @@ on:
     types: [completed]
   push:
     branches: [main]
-  schedule:
-    # 每天一次（UTC 14:17，洛杉矶早上六七点）把主干最新的 100 个提交再核对一遍，
-    # 兜住 push 那次核对没跑成的情况（提交说明里带跳过 CI 的标记、核对脚本当时出错等）
-    - cron: '17 14 * * *'
+  # 每天的定时核对在另一个文件 merge-gate-daily.yml 里：GitHub 停用定时任务时停的是整个 workflow 文件，
+  # 不能让它把判 PR 和推主干时的核对一起带停
 
 permissions: {}
 
@@ -62,10 +60,10 @@ jobs:
           fi
 
   # 事后核对。闸门自己合并不会触发 push 事件，所以 push 走到这里的都是「有人用自己的令牌推 / 合了主干」：
-  # 核对它是不是过了闸；没过就开 issue，并让这次运行变红。定时那次是兜底。
+  # 核对它是不是过了闸；没过就开 issue，并让这次运行变红。每天还有一次定时的（merge-gate-daily.yml）。
   audit:
     name: audit
-    if: github.event_name == 'push' || github.event_name == 'schedule'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -78,12 +76,7 @@ jobs:
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
-          EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = "schedule" ]; then
-            node .github/gate/gate.mjs audit --recent 100
-            exit 0
-          fi
           # 用「这次推送之前」主干上的脚本和配置来核对：免得一次没过闸的推送顺手把核对规则也改松了。
           # 之前的主干上还没有闸门（刚装上的那一次）就用现在这份。
           GATE_DIR="$RUNNER_TEMP/gate"
