@@ -79,7 +79,7 @@ node .github/gate/gate.mjs receipt review --base main --verdict pass \
 
 ## Mac 测试回执
 
-本仓库不需要：所有测试都能在 GitHub 的 Linux 机器上跑。（menxia-service 和 menxia-ios 有只能在 Mac 上跑的测试，那两个仓库才要。）
+本仓库不需要：所有测试都能在 GitHub 的 Linux 机器上跑。（menxia-service 和 menxia-ios 有只能在 Mac 上跑的测试，由仓库主人的机器自动跑。本仓库是公开的，不接任何人自己的机器：陌生人的 PR 会在上面跑代码。）
 
 不在 CI 里跑的只有 `npm run acceptance`（实机验收）：它打真实的 GitHub，要本机的 `gh` 登录。动了写远端那几条路的改动，合并前自己在机器上跑一遍，并在评审回执的说明里写上结果。
 
@@ -103,7 +103,7 @@ gh api repos/charliezong18/menxia-mcp/commits/<头提交>/status \
 | `failure  测试没过：tests` | 修测试 |
 | `failure  独立评审还有 N 条必须改的没改` 等 | 回执内容不合格，说明里写了是哪一项 |
 | `failure  条件都齐了，但 GitHub 说现在合不了…` | 闸门重试了几次还是合不了。有冲突就解决冲突；没有冲突就发一条评论让它重判 |
-| `success  …；还是草稿，转成正式 PR 后自动合并` | 就差转正 |
+| `success  …；还是草稿，转成正式 PR 后再合并` | 就差转正 |
 | `success  …；改了 workflow 文件，机器合不了，请手动合并` | 见下一节 |
 | `success  …；机器没合成（403 之类），请手动合并` | GitHub 没让闸门的令牌合。同样见下一节 |
 | `success  …，自动合并` | 已经合了，或正在合 |
@@ -189,6 +189,6 @@ GitHub 上打开本仓库 → Settings → Rules → Rulesets → New ruleset �
 - **每日核对会被 GitHub 停用。** 公开仓库 60 天没有任何活动，GitHub 会停用带定时任务的 workflow，而且不会自己恢复。所以每日核对单独放在 `merge-gate-daily.yml` 里，停也只停它，判 PR 和推主干时的核对不受牵连。仓库闲置很久后再开工，先到 Actions 页面看 `merge-gate-daily` 是不是被停了，停了就手动打开。
 - **依赖版本不固定。** 本仓库不入库 `package-lock.json`，CI 每次 `npm install` 装到的是当时最新的兼容版本，所以「昨天绿、今天红」可能是依赖变了而不是代码变了。
 - **测试由 PR 自己的 `tests.yml` 和 `package.json` 定义。** PR 可以把测试改松；防线是评审回执里的 `tests_not_weakened` 和 `gate_change_reviewed`。
-- 测试结果是按提交号认的，不分「是对着哪个目标分支跑的」。PR 改目标分支时闸门会先停下等重跑，但改完的头几秒里如果正好有人在这个 PR 上发评论，可能读到旧结果。实际很难碰到，记在这里。
+- 测试结果是按提交号认的，不分「是对着哪个目标分支跑的」。PR 改目标分支时闸门会先停下等重跑，而且只认最新一轮：新一轮里还没跑出来的检查算「等测试」。剩下的空子是新一轮还没登记出任何检查的头几秒，这时如果正好有人在 PR 上发评论，可能读到旧一轮。实际很难碰到，记在这里。
 - 测试是在「PR 分支 + 当时的主干」上跑的。测试跑完之后主干又进了别的改动，两边合起来才坏的情况，要靠合并后在主干上的那次重跑来发现（事后告警，不是事前拦截）。
 - 合并 ≠ 装到机器上。各台机器上跑的 MCP server 是各自 checkout 里 `npm run build` 出来的，合并后要在那台机器上 `git pull && npm run build` 才生效。

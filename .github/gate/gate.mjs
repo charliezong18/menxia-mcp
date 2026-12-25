@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 合并闸（merge gate）。说明见 docs/MERGE-GATE.md；这份文件零依赖，Node ≥ 20 直接跑。
 //
-//   node scripts/gate/gate.mjs decide --pr <N> [--dry-run]     判一个 PR：写状态 merge-gate，条件齐了就合并
+//   node scripts/gate/gate.mjs decide --pr <N> [--dry-run]     判一个 PR：写状态 merge-gate，条件齐了就合并（autoMerge 关掉的仓库不合）
 //   node scripts/gate/gate.mjs decide --sha <SHA> [--dry-run]  同上，按提交找 PR（测试跑完时用）
 //   node scripts/gate/gate.mjs audit --before <A> --after <B>  核对刚进主干的提交是不是都过了闸，没过就开 issue
 //   node scripts/gate/gate.mjs audit --recent <N>              核对主干最新的 N 个提交（每天定时跑，兜住漏掉的）
@@ -37,6 +37,12 @@ export const DEFAULT_CONFIG = {
   macTestsWhenTouched: [],
   // GitHub 不允许 Actions 自带的令牌合并改了 workflow 文件的 PR：这种 PR 闸门只判不合
   workflowPaths: [".github/workflows/**"],
+  // false = 只判、写状态，条件齐了也不代合（给「一进主干就上线」的仓库用：合并要有人当场做、当场看线上）。
+  // 只有 true 才代合；写成 "false"、null 之类的一律当关
+  autoMerge: true,
+  // 除了主人 / 成员 / 协作者，还认这些 GitHub 账号发的回执和开的 PR。组织里的仓库用：成员身份设成不公开时，
+  // Actions 的令牌可能只看到 CONTRIBUTOR。个人仓库不用填
+  trustedLogins: [],
   mergeMethod: "squash",
   testsWorkflow: "tests.yml",
   // 定时核对往回看到这个提交为止（不含它）：闸门装上之前就在主干上的不算漏网
@@ -76,11 +82,16 @@ export function matchAny(path, globs) {
 
 const LOWER_FIELDS = new Set(["head_sha", "verdict", "result", "tests_not_weakened", "gate_change_reviewed"]);
 
-/** 从 PR 评论里读出某一种回执。只认主人 / 协作者发的、标记行顶格独占一行且不在代码块里的。 */
-export function parseReceipts(comments, kind) {
+/** 是不是自己人：看 GitHub 给的身份，或配置里点了名的账号。item = 评论或 PR。 */
+const isTrusted = (item, logins) =>
+  TRUSTED.has(item.author_association) ||
+  (logins ?? []).some((l) => l && l.toLowerCase() === item.user?.login?.toLowerCase());
+
+/** 从 PR 评论里读出某一种回执。只认自己人发的、标记行顶格独占一行且不在代码块里的。 */
+export function parseReceipts(comments, kind, trustedLogins = []) {
   const out = [];
   for (const c of comments ?? []) {
-    if (!TRUSTED.has(c.author_association)) continue;
+    if (!isTrusted(c, trustedLogins)) continue;
     const lines = String(c.body ?? "").split(/\r?\n/);
     let fence = null; // 开着的代码块：{ch, len}
     let fields = null;
@@ -147,8 +158,12 @@ export function evaluateChecks(checkRuns, required) {
   }
   const failed = [];
   const waiting = [];
+  // 只认最新一轮（一次 workflow 运行 = 一个 check suite）。带 needs 的检查要等前面的 job 跑完才出现，
+  // 这中间旧一轮的绿还挂在同一个提交上，不能拿来顶替
+  const ours = (checkRuns ?? []).filter((r) => required.includes(r.name) && r.app?.slug === "github-actions");
+  const round = Math.max(0, ...ours.map((r) => r.check_suite?.id ?? 0));
   for (const name of required) {
-    const runs = (checkRuns ?? []).filter((r) => r.name === name && r.app?.slug === "github-actions");
+    const runs = ours.filter((r) => r.name === name && (r.check_suite?.id ?? 0) === round);
     if (runs.length === 0) {
       waiting.push(name);
       continue;
@@ -226,11 +241,11 @@ export function decide({ pr, files, comments, checkRuns, config, baseJustChanged
   const parts = [evaluateChecks(checkRuns, cfg.requiredChecks)].map((c) => ({ state: c.state, reason: c.detail }));
   if (cls.needsReview) {
     parts.push(
-      evaluateReceipt("review", parseReceipts(comments, "review"), pr.head.sha, { touchesGate: cls.touchesGate, baseRef: pr.base.ref }),
+      evaluateReceipt("review", parseReceipts(comments, "review", cfg.trustedLogins), pr.head.sha, { touchesGate: cls.touchesGate, baseRef: pr.base.ref }),
     );
   }
   if (cls.needsMacTests) {
-    parts.push(evaluateReceipt("mac-tests", parseReceipts(comments, "mac-tests"), pr.head.sha));
+    parts.push(evaluateReceipt("mac-tests", parseReceipts(comments, "mac-tests", cfg.trustedLogins), pr.head.sha));
   }
 
   const failures = parts.filter((p) => p.state === "failure");
@@ -241,12 +256,15 @@ export function decide({ pr, files, comments, checkRuns, config, baseJustChanged
     return { state, description: clip(reasons.join("；")), merge: false, reasons };
   }
 
-  const ownPr = TRUSTED.has(pr.author_association) && pr.head.repo?.full_name === pr.base.repo.full_name;
+  const ownPr = isTrusted(pr, cfg.trustedLogins) && pr.head.repo?.full_name === pr.base.repo.full_name;
   const what = cls.needsReview ? "测试和独立评审都过了" : "测试过了（只改文档，不用评审）";
   if (!ownPr) return { state: "success", description: clip(`${what}；外来 PR 不自动合并`), merge: false };
-  if (pr.draft) return { state: "success", description: clip(`${what}；还是草稿，转成正式 PR 后自动合并`), merge: false };
+  if (pr.draft) return { state: "success", description: clip(`${what}；还是草稿，转成正式 PR 后再合并`), merge: false };
   if (cls.touchesWorkflows) {
     return { state: "success", description: clip(`${what}；改了 workflow 文件，机器合不了，请手动合并`), merge: false };
+  }
+  if (cfg.autoMerge !== true) {
+    return { state: "success", description: clip(`${what}；这个仓库设成不自动合，请手动合并`), merge: false };
   }
   return { state: "success", description: clip(`${what}，自动合并`), merge: true };
 }

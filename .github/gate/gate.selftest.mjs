@@ -431,6 +431,42 @@ test("判定：改了 workflow 文件 → 条件齐了也不自动合并（GitHu
   assert.equal(decide(input({ files: ["scripts/gate/gate.mjs"], comments })).merge, true);
 });
 
+test("判定：autoMerge 关掉的仓库 → 照样判，条件齐了是 success，但机器不代合；条件不齐照样拦", () => {
+  const c = cfg({ autoMerge: false });
+  const d = decide(input({ config: c }));
+  assert.equal(d.state, "success");
+  assert.equal(d.merge, false);
+  assert.match(d.description, /不自动合.*手动合并/);
+  // 只改文档的也一样不代合
+  const docs = decide(input({ config: c, files: ["docs/x.md"], comments: [] }));
+  assert.equal(docs.state, "success");
+  assert.equal(docs.merge, false);
+  // 关的只是「代合」，不是闸门：缺评审、测试红都到不了 success
+  assert.equal(decide(input({ config: c, comments: [] })).state, "pending");
+  assert.equal(decide(input({ config: c, checkRuns: [run("tests", "failure")] })).state, "failure");
+  assert.equal(decide(input({ config: c, checkRuns: [] })).state, "pending");
+  assert.equal(decide(input({ config: cfg({ autoMerge: false, macTestsWhenTouched: ["**"] }) })).state, "pending");
+  assert.notEqual(decide(input({ config: c, files: ["scripts/gate/gate.mjs"] })).state, "success");
+  // 冲突、刚改目标分支、回执对着别的分支，照样拦
+  assert.equal(decide(input({ config: c, pr: pr({ mergeable: false }) })).state, "failure");
+  assert.equal(decide(input({ config: c, baseJustChanged: true })).state, "pending");
+  assert.notEqual(decide(input({ config: c, comments: [comment(reviewBody({ base: "dev" }))] })).state, "success");
+  // 草稿先说草稿
+  assert.match(decide(input({ config: c, pr: pr({ draft: true }) })).description, /草稿/);
+  // 没写这一项的仓库照旧自动合
+  assert.equal(decide(input()).merge, true);
+});
+
+test("判定：autoMerge 只有明确写 true（或不写）才代合，写错的值一律不代合", () => {
+  assert.equal(DEFAULT_CONFIG.autoMerge, true);
+  assert.equal(decide(input({ config: cfg({ autoMerge: true }) })).merge, true);
+  for (const bad of ["false", "true", null, 0, 1, "", undefined]) {
+    const d = decide(input({ config: cfg({ autoMerge: bad }) }));
+    assert.equal(d.merge, false, `autoMerge: ${JSON.stringify(bad)}`);
+    assert.equal(d.state, "success");
+  }
+});
+
 test("判定：和主干有冲突 → 先报冲突（有冲突时测试根本不会跑，不能一直显示等测试）", () => {
   const d = decide(input({ pr: pr({ mergeable: false }), checkRuns: [] }));
   assert.equal(d.state, "failure");
@@ -445,6 +481,25 @@ test("判定：PR 刚改了目标分支 → 手头的测试结果不算，等重
   assert.equal(d.state, "pending");
   assert.equal(d.merge, false);
   assert.match(d.description, /目标分支/);
+});
+
+// mac-tests 这类带 needs 的检查，要等前面的 job 跑完才出现；这段时间里旧一轮的绿不能拿来顶替
+test("判定：重跑了一轮，新一轮里还没出现的检查算等待，不认旧一轮的绿", () => {
+  const c = cfg({ requiredChecks: ["tests", "mac-tests"] });
+  const suite = (id) => ({ check_suite: { id } });
+  const old = [run("tests", "success", { id: 1, ...suite(10) }), run("mac-tests", "success", { id: 2, ...suite(10) })];
+  assert.equal(decide(input({ config: c, checkRuns: old })).merge, true);
+  const again = [...old, run("tests", "success", { id: 3, ...suite(11) })];
+  const d = decide(input({ config: c, checkRuns: again }));
+  assert.equal(d.state, "pending");
+  assert.match(d.description, /等测试：mac-tests/);
+  assert.equal(decide(input({ config: c, checkRuns: [...again, run("mac-tests", "success", { id: 4, ...suite(11) })] })).merge, true);
+  // 同一轮里只重跑失败的那个：还是同一个 suite，别的检查照旧有效
+  const rerun = [...old.slice(0, 1), run("mac-tests", "failure", { id: 2, ...suite(10) }), run("mac-tests", "success", { id: 9, ...suite(10) })];
+  assert.equal(decide(input({ config: c, checkRuns: rerun })).merge, true);
+  // 别的 App、别的名字的 suite 不影响
+  const other = [...old, { ...run("tests", "success", { id: 5, ...suite(99) }), app: { slug: "x" } }, run("lint", "success", { id: 6, ...suite(98) })];
+  assert.equal(decide(input({ config: c, checkRuns: other })).merge, true);
 });
 
 test("判定：失败优先于等待（测试红 + 缺评审 → failure）", () => {
@@ -496,14 +551,48 @@ test("核对：没走 PR 直接推进主干的代码 → 报；只推文档 → 
 
 // ── 配置和 workflow 对得上 ─────────────────────────────────────────────
 
-test("配置：requiredChecks 里的每个名字，tests.yml 里都有同名的 job", () => {
-  const root = join(HERE, "..", "..");
-  const wf = join(root, ".github", "workflows", "tests.yml");
-  assert.ok(existsSync(wf), "找不到 .github/workflows/tests.yml");
-  const names = [...readFileSync(wf, "utf8").matchAll(/^\s+name:\s*(.+?)\s*$/gm)].map((m) => m[1].replace(/^['"]|['"]$/g, ""));
+// 组织里的仓库：成员身份设成不公开时，Actions 的令牌看到的可能是 CONTRIBUTOR 而不是 MEMBER
+test("trustedLogins：点了名的人发的回执和 PR 算数；没点名、或名单为空，还是只看身份", () => {
+  const who = (login) => ({ author_association: "CONTRIBUTOR", user: { login } });
+  const named = cfg({ trustedLogins: ["CharlieZong18"] });
+  const ask = (config, login) => decide(input({ config, comments: [comment(reviewBody(), who(login))] })).state;
+  assert.equal(ask(named, "charliezong18"), "success");
+  assert.equal(ask(named, "someone-else"), "pending");
+  assert.equal(ask(named, undefined), "pending");
+  assert.equal(ask(cfg(), "charliezong18"), "pending");
+  // 名单里混进空值，不能变成谁都信
+  for (const l of [[""], [null], [undefined]]) for (const who2 of ["", null, undefined, "x"]) {
+    assert.equal(ask(cfg({ trustedLogins: l }), who2), "pending", `${JSON.stringify(l)} / ${who2}`);
+  }
+  assert.deepEqual(DEFAULT_CONFIG.trustedLogins, []);
+  // Mac 回执同一条规矩
+  const mac = cfg({ trustedLogins: ["charliezong18"], macTestsWhenTouched: ["**"] });
+  const both = [comment(reviewBody(), who("charliezong18")), comment(macBody(), { id: 2, ...who("charliezong18") })];
+  assert.equal(decide(input({ config: mac, comments: both })).state, "success");
+  // PR 作者：点了名且分支在本仓库才算自己人；同名的人从 fork 来的不算
+  assert.equal(decide(input({ config: named, pr: pr(who("charliezong18")) })).merge, true);
+  assert.equal(decide(input({ config: named, pr: pr(who("x")) })).merge, false);
+  const fork = pr({ ...who("charliezong18"), head: { sha: SHA_A, repo: { full_name: "x/r" } } });
+  assert.equal(decide(input({ config: named, pr: fork })).merge, false);
+});
+
+test("配置：gate.config.json 里没有拼错的键，autoMerge 写了就得是布尔值", () => {
   const conf = JSON.parse(readFileSync(join(HERE, "gate.config.json"), "utf8"));
+  for (const k of Object.keys(conf)) assert.ok(k in DEFAULT_CONFIG, `不认识的配置项：${k}`);
+  if ("autoMerge" in conf) assert.equal(typeof conf.autoMerge, "boolean");
+  const logins = conf.trustedLogins ?? [];
+  assert.ok(Array.isArray(logins) && logins.every((l) => typeof l === "string" && l), "trustedLogins 要写成账号名的数组");
+});
+
+test("配置：requiredChecks 里的每个名字，跑测试的 workflow 里都有同名的 job", () => {
+  const root = join(HERE, "..", "..");
+  const conf = JSON.parse(readFileSync(join(HERE, "gate.config.json"), "utf8"));
+  const file = conf.testsWorkflow ?? DEFAULT_CONFIG.testsWorkflow;
+  const wf = join(root, ".github", "workflows", file);
+  assert.ok(existsSync(wf), `找不到 .github/workflows/${file}`);
+  const names = [...readFileSync(wf, "utf8").matchAll(/^\s+name:\s*(.+?)\s*$/gm)].map((m) => m[1].replace(/^['"]|['"]$/g, ""));
   assert.ok(conf.requiredChecks?.length > 0, "gate.config.json 没配 requiredChecks");
-  for (const n of conf.requiredChecks) assert.ok(names.includes(n), `tests.yml 里没有叫 ${n} 的 job`);
+  for (const n of conf.requiredChecks) assert.ok(names.includes(n), `${file} 里没有叫 ${n} 的 job`);
 });
 
 // ── 把 gate.mjs 当命令行真跑（假的 GitHub 接口）──────────────────────────
@@ -721,6 +810,15 @@ test("命令行 decide：GitHub 不让机器合（403）→ 状态保持 success
     assert.equal(merges(calls).length, 1);
     assert.equal(statuses(calls).at(-1).state, "success");
     assert.match(statuses(calls).at(-1).description, /手动合并/);
+  });
+});
+
+test("命令行 decide：autoMerge 关掉 → 写 success，但一次合并请求都不发", async () => {
+  await withGithub(prRoutes(), async (api, calls) => {
+    const r = await gate(["decide", "--pr", "7"], { api, config: cfg({ autoMerge: false }) });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(statuses(calls).at(-1).state, "success");
+    assert.equal(merges(calls).length, 0);
   });
 });
 
