@@ -4,11 +4,12 @@
 #   （闸门自测里有一条专门对这个）。
 # - 这里不跑 `npm run acceptance`：它打真实的 GitHub，要本机的 gh 登录，只能在自己机器上跑。
 # - `edited` 也触发：PR 改了「要合进哪个分支」时，测试要对着新的目标重跑（代价是改标题 / 正文也会重跑一次）。
+# - `ready_for_review` 也触发：草稿转正后要有一次测试跑完，闸门才会重判并合并（merge-gate.yml 只听「测试跑完」和「PR 评论」）。
 name: tests
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
