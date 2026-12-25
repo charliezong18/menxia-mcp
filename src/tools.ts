@@ -11,7 +11,8 @@ import { commit, commitUnmark, storePath, type Entry } from './processed.js';
 import { ZhupiFailure } from './errors.js';
 import { hasHard, lint } from './lint.js';
 import { NotAGitWorktree, collect, dirtyDocs } from './snapshot.js';
-import { auditFolders, openFolder, replyComment } from './submit.js';
+import { auditFolders, branchProblem, openFolder, replyComment } from './submit.js';
+import { reviewWorktree } from './worktree.js';
 import type { FolderBody } from './body.js';
 import { KIND_VALUES, WAIT_VALUES, validateTrack, type TrackInput } from './track.js';
 
@@ -92,9 +93,14 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        worktree: { type: 'string', description: '敕草仓工作树路径，默认当前目录' },
-        ref: { type: 'string', description: '要查的 ref，默认 HEAD；巡检传 origin/<分支>' },
-        base: { type: 'string', description: '基线，默认 origin/main' },
+        worktree: {
+          type: 'string',
+          description:
+            '敕草仓工作树路径，默认当前目录。**只认敕草仓的检出目录（ZHUPI_REVIEW_PATH）和它名下 git worktree list 列出的目录**' +
+            '（给工作树的根，不是子目录），别的目录会被拒',
+        },
+        ref: { type: 'string', description: '要查的 ref，默认 HEAD；巡检传 origin/<分支>。只收分支名这样的写法（不能以 - 开头，不带空白 / .. / : / ~ / ^）' },
+        base: { type: 'string', description: '基线，默认 origin/main。写法要求同 ref' },
       },
       additionalProperties: false,
     },
@@ -164,13 +170,20 @@ export const TOOLS = [
           additionalProperties: false,
         },
         docs: { type: 'array', items: { type: 'string' }, description: '本机绝对路径，双语一对都要给' },
-        assets: { type: 'array', items: { type: 'string' }, description: '本机绝对路径，正文引用的图' },
+        assets: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '本机绝对路径，正文引用的图。落在 docs/assets/ 之内：路径里有 /assets/ 就保留它后面那一段，否则取文件名；' +
+            '**必须是绝对路径，那一段里不能有 `..`**，不合规整折拒收',
+        },
         facts: {
           type: 'array',
           items: { type: 'string' },
           description:
             '事实档（史馆 / knowledge layer），本机绝对路径，**路径里必须含 `/knowledge/<proj>/`**——' +
-            '项目名从路径读，不猜。落进仓里的 knowledge/<proj>/。体例见 knowledge/README.zh-CN.md：' +
+            '项目名从路径读，不猜。落进仓里的 knowledge/<proj>/（**必须是绝对路径，`/knowledge/` 之后那一段里不能有 `..`**，' +
+            '不合规整折拒收）。体例见 knowledge/README.zh-CN.md：' +
             '一行一 claim，七字段（id / claim / sources / generated / 信源·旁证 / verified / stale_after）。' +
             '敕草正文引 fact id，别复制数值。' +
             '**同名可以更新**（史馆本来就跨折累积）：先把 main 上那份读回来当底稿，改完整份传上来。' +
@@ -412,7 +425,22 @@ export async function handleTool(
         throw new ZhupiFailure({ kind: 'badInput', what: `${k} 得是字符串，收到 ${JSON.stringify(args[k])}` });
       }
     }
-    const worktree = (args.worktree as string | undefined) ?? process.cwd();
+    // ref / base 只当修订名：格式不对的在跑任何 git 之前就拒。复用呈折那套分支名规矩
+    // （不以 - 开头、没有空白 / .. / : 这些），只是这里 HEAD / main 本来就是正当的值。
+    for (const k of ['ref', 'base'] as const) {
+      const v = args[k] as string | undefined;
+      if (v === undefined || v === 'HEAD' || v === 'main' || v === 'master') continue;
+      const bad = v === '' ? '不能是空字符串' : branchProblem(v);
+      if (bad) {
+        throw new ZhupiFailure({
+          kind: 'badInput',
+          what: `${k} 得是分支名这样的 ref —— ${bad}`,
+          hint: 'ref 默认 HEAD，巡检传 origin/<分支>；base 默认 origin/main。',
+        });
+      }
+    }
+    // 只在敕草仓自己的工作树里跑 git；别的目录在这一步就被拒，一条 git 都不会在里面跑。
+    const worktree = reviewWorktree((args.worktree as string | undefined) ?? process.cwd());
     let findings;
     try {
       findings = lint(

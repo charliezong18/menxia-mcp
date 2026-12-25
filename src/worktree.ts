@@ -27,14 +27,15 @@
 // 两者最坏结果都一样：两个 git 操作撞上，git 自己的 index/ref 锁会明着报错，不是静默串仓。
 
 import {
-  closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync,
-  readFileSync, renameSync, rmSync, writeFileSync, writeSync,
+  closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, normalize } from 'node:path';
 import { reviewPath } from './config.js';
 import { fail, isFailure } from './errors.js';
+import { tryGit as readGit } from './snapshot.js';
 
 /**
  * 锁文件放**仓外**（SPEC §4.2）—— 放仓里会被 `git clean` 和 worktree 操作牵连。
@@ -392,9 +393,42 @@ function placeFacts(src: string, wt: string, rel: string, copied: string[]): voi
  * **是规则不是推断** —— 不去猜正文引用了什么（那是 BACKLOG B3，不在本阶段）。
  */
 export function assetTarget(src: string): string {
+  mustBeAbsolute('assets', src);
   const i = src.lastIndexOf('/assets/');
   const tail = i >= 0 ? src.slice(i + '/assets/'.length) : basename(src);
-  return `docs/assets/${tail}`;
+  return contained('docs/assets/', tail, src);
+}
+
+/** 源路径必须是本机绝对路径 —— 与 docs 同一条规矩（相对路径会按 server 的 cwd 解析，那不是调用方以为的地方）。 */
+function mustBeAbsolute(what: 'assets' | 'facts', src: string): void {
+  if (typeof src !== 'string' || !src.startsWith('/')) {
+    return fail({ kind: 'worktree', what: `${what} 得是本机绝对路径，收到 ${JSON.stringify(src)}` });
+  }
+}
+
+/**
+ * 落点必须老老实实待在它该在的目录里（附件 = `docs/assets/`，事实档 = `knowledge/`）。
+ *
+ * 规矩：`/assets/`、`/knowledge/` 之后那一段原样拼进仓内路径，所以那一段的**每个路径段**
+ * 都不能是 `..` / `.` / 空（空 = 开头的 `/`、连写的 `//`、结尾的 `/`），也不能叫 `.git`
+ * （不分大小写 —— 那是 git 自己的目录名，不是放附件、事实档的地方）。
+ * 出现了就拒，不去「规整」—— 规整完落到哪儿，调用方未必想得到。
+ * 末尾那句 `normalize` 是同一条规矩的第二道：规整后的结果必须仍以该目录开头。
+ */
+function contained(root: 'docs/assets/' | 'knowledge/', tail: string, src: string): string {
+  const rel = `${root}${tail}`;
+  const odd = tail.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git');
+  if (odd || !normalize(rel).startsWith(root)) {
+    return fail({
+      kind: 'worktree',
+      what: `这个文件只能落在 ${root} 之内，路径段里不能有 .. / . / 空段，也不能叫 .git：${src}`,
+      hint: (root === 'knowledge/'
+        ? '仓内路径取的是源路径里 /knowledge/ 之后的那一段'
+        : '仓内路径取的是源路径里 /assets/ 之后的那一段（没有 /assets/ 就取文件名）') +
+        '，原样拼上去。把源路径写成不带 .. 的绝对路径再来；路径段叫 .git 的换个名字。',
+    });
+  }
+  return rel;
 }
 
 /**
@@ -408,6 +442,7 @@ export function assetTarget(src: string): string {
  * 读不到就报错，绝不猜。这与 `assetTarget` 的取舍不同是有意的。
  */
 export function factsTarget(src: string): string {
+  mustBeAbsolute('facts', src);
   const i = src.lastIndexOf('/knowledge/');
   if (i < 0) {
     return fail({
@@ -424,7 +459,139 @@ export function factsTarget(src: string): string {
       hint: '要 knowledge/<proj>/FACTS.md，不能直接是 knowledge/FACTS.md —— 事实必须挂在某个项目下。',
     });
   }
-  return `knowledge/${tail}`;
+  return contained('knowledge/', tail, src);
+}
+
+interface Target { src: string; rel: string; facts: boolean }
+
+/**
+ * 把这一折每个文件的仓内落点**先全部算出来、验完**，再去拿锁动 git。
+ * 有一条不合规（落点越界、相对路径、两个文件撞同一个落点）就整折拒收 ——
+ * 此时锁没拿、worktree 没开、一个文件都没拷。
+ */
+function planTargets(req: Pick<StageRequest, 'docs' | 'assets' | 'facts'>): Target[] {
+  const out: Target[] = [];
+  const seen = new Set<string>();
+  for (const src of req.docs) {
+    const rel = `docs/${basename(src)}`;
+    if (seen.has(rel)) return fail({ kind: 'worktree', what: `两份文档重名：${basename(src)}`, hint: '拷进仓里之后会互相覆盖。' });
+    seen.add(rel);
+    out.push({ src, rel, facts: false });
+  }
+  for (const src of req.assets ?? []) {
+    const rel = assetTarget(src);
+    if (seen.has(rel)) return fail({ kind: 'worktree', what: `两张图重名：${basename(src)}` });
+    seen.add(rel);
+    out.push({ src, rel, facts: false });
+  }
+  for (const src of req.facts ?? []) {
+    const rel = factsTarget(src);
+    if (seen.has(rel)) return fail({ kind: 'worktree', what: `两份事实档撞路径：${rel}` });
+    seen.add(rel);
+    out.push({ src, rel, facts: true });   // 同名允许更新（史馆累积），但丢 id 会被拦
+  }
+  return out;
+}
+
+/**
+ * 落点在 worktree 里**不许经过符号链接**（中间目录不行，文件本身也不行）。
+ *
+ * 上面 `contained()` 管的是路径怎么写；这里管的是盘上实际长什么样：落点一路上只能是
+ * 普通目录 / 普通文件。从 worktree 根起逐段看：
+ * 已经存在的段必须是普通目录 / 普通文件；还不存在的段之后都是这次新建的，不用再看。
+ *
+ * 源文件那一侧不管：它是调用方点名的本机文件，是不是链接拷到的都是同一份内容。
+ */
+function refuseLinkedTarget(wt: string, rel: string): void {
+  let cur = wt;
+  for (const seg of rel.split('/')) {
+    cur = join(cur, seg);
+    let linked: boolean;
+    try {
+      linked = lstatSync(cur).isSymbolicLink();
+    } catch {
+      return;
+    }
+    if (linked) {
+      return fail({
+        kind: 'worktree',
+        what: `${rel} 的落点经过符号链接（${cur.slice(wt.length + 1)}），没有拷`,
+        hint: '文件只往临时 worktree 里的普通目录落。换一个不经过链接的路径 / 文件名。',
+      });
+    }
+  }
+}
+
+/**
+ * `lint_folder` 的 `worktree` 入参只认两种目录：配置的敕草仓检出目录
+ * （`ZHUPI_REVIEW_PATH`），和 git 自己报出来的、它名下的工作树（`git worktree list`）。
+ * 别的目录一律拒 —— **在那个目录里一条 git 都不跑**。返回规整后的真实路径，后面的 git 用它。
+ *
+ * 登记过还不够，**目录此刻得仍然是敕草仓的工作树**（登记是按路径记的，路径上的东西会变）。
+ * 判据全靠读盘，问 git 也只在配置的检出目录里问：
+ *   · 名下的工作树：`<目录>/.git` 是普通文件（不是链接、不是目录），里面 `gitdir:` 指的地方
+ *     取真实路径后落在「敕草仓公共 git 目录」的 `worktrees/` 之下；
+ *   · 主检出目录：`<目录>/.git` 是普通目录，而且就是那个公共 git 目录。
+ * 配置的检出目录本身照旧直接认。
+ * 「真实路径」一律交给系统去解析（先跟符号链接、再算 `..`）：git 顺着指针走到哪儿，这里就得算到哪儿。
+ * 指针文件按原样字节认，不是规整 UTF-8 的不认。
+ *
+ * 为什么放在这里：哪些目录算敕草仓的工作树，是「唯一碰敕草仓的模块」该回答的问题；
+ * 而且比的是真实路径（同一个目录经符号链接有两种写法，macOS 的临时目录就是），要读盘。
+ */
+export function reviewWorktree(dir: string, repo: string = reviewPath()): string {
+  const listed = readGit(repo, ['worktree', 'list', '--porcelain']);
+  if (listed === null) {
+    return fail({ kind: 'badInput', what: `敕草仓的本地 checkout 不是 git 工作树：${repo}`, hint: '用 ZHUPI_REVIEW_PATH 指对地方。' });
+  }
+  const real = (p: string): string | null => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return null;
+    }
+  };
+  const want = real(dir);
+  const roots = listed.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length));
+  if (want !== null) {
+    if (real(repo) === want) return want;
+    // 判的是调用这一刻盘上的样子。
+    if (roots.some((r) => real(r) === want) && stillOfRepo(want, repo, real)) return want;
+  }
+  return fail({
+    kind: 'badInput',
+    what: `lint_folder 只查敕草仓：${dir} 不是 git 工作树，或不属于敕草仓`,
+    hint: `worktree 传 ${repo}，或它名下 git worktree list 列出的目录（要给工作树的根，不是子目录）。` +
+      '查别的分支不用换目录：传 ref: "origin/<分支>"。',
+  });
+}
+
+/**
+ * `dir`（已是真实路径、且在登记里）此刻是否仍是 `repo` 这个仓的工作树。只读盘，不在 `dir` 里跑 git。
+ * 公共 git 目录从 `repo`（配置的检出目录）问出来，不从 `dir` 问。
+ */
+function stillOfRepo(dir: string, repo: string, real: (p: string) => string | null): boolean {
+  const said = readGit(repo, ['rev-parse', '--git-common-dir']);
+  const common = said === null || said === '' ? null : real(isAbsolute(said) ? said : join(repo, said));
+  if (common === null) return false;
+  const dotGit = join(dir, '.git');
+  try {
+    const st = lstatSync(dotGit);
+    if (st.isDirectory()) return real(dotGit) === common;
+    if (!st.isFile()) return false;
+    // 指针按原样字节认：读成文字再编回去得一字节不差 —— 这里认的名字得和 git 读到的是同一个。
+    const bytes = readFileSync(dotGit);
+    const text = bytes.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(bytes)) return false;
+    const target = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(text)?.[1];
+    if (!target) return false;
+    // 相对指针原样接在目录后面交给系统解析，不先按字面规整。
+    const admin = real(isAbsolute(target) ? target : `${dir}/${target}`);
+    const home = real(join(common, 'worktrees'));
+    return admin !== null && home !== null && admin.startsWith(`${home}/`);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -444,6 +611,8 @@ export async function stageFolder(
 ): Promise<StageResult> {
   const repo = opts.reviewPath ?? reviewPath();
   const base = opts.base ?? 'origin/main';
+  // 落点先全部验完 —— 在拿锁、fetch、开 worktree 之前。不合规就什么都不做。
+  const targets = planTargets(req);
 
   return withReviewLock(async () => {
     if (tryGit(repo, ['rev-parse', '--git-dir']) === null) {
@@ -515,25 +684,10 @@ export async function stageFolder(
       if (added === null) return fail({ kind: 'worktree', what: `git worktree add 失败（${wt}）` });
 
       const copied: string[] = [];
-      const seen = new Set<string>();
-      for (const src of req.docs) {
-        const rel = `docs/${basename(src)}`;
-        if (seen.has(rel)) return fail({ kind: 'worktree', what: `两份文档重名：${basename(src)}`, hint: '拷进仓里之后会互相覆盖。' });
-        seen.add(rel);
-        place(src, wt, rel, copied);
-      }
-      for (const src of req.assets ?? []) {
-        const rel = assetTarget(src);
-        if (seen.has(rel)) return fail({ kind: 'worktree', what: `两张图重名：${basename(src)}` });
-        seen.add(rel);
-        place(src, wt, rel, copied);
-      }
-      for (const src of req.facts ?? []) {
-        const rel = factsTarget(src);
-        if (seen.has(rel)) return fail({ kind: 'worktree', what: `两份事实档撞路径：${rel}` });
-        seen.add(rel);
-        placeFacts(src, wt, rel, copied);   // 同名允许更新（史馆累积），但丢 id 会被拦
-      }
+      // 先把每个落点在盘上看一遍（不许经过符号链接），全部过了才开始拷 —— 不留拷到一半的现场。
+      for (const t of targets) refuseLinkedTarget(wt, t.rel);
+      if (req.monolingual) refuseLinkedTarget(wt, 'docs/.monolingual');
+      for (const t of targets) (t.facts ? placeFacts : place)(t.src, wt, t.rel, copied);
       if (copied.length === 0) return fail({ kind: 'worktree', what: '一个文档都没有', hint: 'docs 至少要给一对（中英各一份）。' });
 
       // 单语读物登记。**追加不是覆盖** —— 从 main 继承来的条目（前几折登记过的）
@@ -592,10 +746,14 @@ export function remoteMatches(
   base = 'origin/main',
 ): { ok: true; rels: string[] } | { ok: false; why: string } {
   const remote = `origin/${req.branch}`;
-  const pairs: Array<[string, string]> = [
-    ...req.docs.map((s): [string, string] => [s, `docs/${basename(s)}`]),
-    ...(req.assets ?? []).map((s): [string, string] => [s, assetTarget(s)]),
-  ];
+  const pairs: Array<[string, string]> = req.docs.map((s): [string, string] => [s, `docs/${basename(s)}`]);
+  for (const s of req.assets ?? []) {
+    try {
+      pairs.push([s, assetTarget(s)]);
+    } catch {
+      return { ok: false, why: `assets 路径不合规：${s}` };
+    }
+  }
   for (const s of req.facts ?? []) {
     try {
       pairs.push([s, factsTarget(s)]);

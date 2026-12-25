@@ -78,6 +78,13 @@ Hazards are ordered by where they occur in the flow: stage, lint, push, then `PO
 | F9 | Baseline red test that depends on the environment | `openFolder(input, ref, deps)` takes an optional `deps.detectSessionId`. The integration test injects it. Detection itself stays covered by `session.test.ts`. | `submit-integration.test.ts › 推分支 → 建折 → 回读自核` |
 | — | Transport seam | `setFetchForTests(fetch \| null)` in `github.ts`. The read-only and write-allowlist gates sit on the Octokit hook *before* fetch, so swapping fetch can't bypass them (`write-gate.test.ts` and `readonly-gate.test.ts` are unchanged and green). | All of `hardening-network` and `hardening-submit` |
 
+## Path and ref containment (added 2026-12)
+
+Two rules were added after this pass. Tests: `test/containment.test.ts`.
+
+- **`open_folder` only writes inside its temporary worktree.** `assets` and `facts` must be absolute paths; an asset stays under `docs/assets/` and a fact file under `knowledge/` (no `..`, `.`, empty or `.git` segment in the preserved part, no symlink on the way). Everything is validated before the first copy, so a refused call leaves no file, branch or worktree behind.
+- **`lint_folder` only runs git in the review checkout.** `worktree` must be the configured checkout or one of its `git worktree list` entries whose `.git` still points back into that checkout's own git directory; `ref` / `base` must be plain ref names and go after `--end-of-options` (git 2.24 or newer; an older git is reported as a version problem). Every git call on the read-only lint path passes `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never -c fetch.recurseSubmodules=false -c submodule.recurse=false` from one helper in `src/snapshot.ts`.
+
 ## Known limits (not fixed here)
 
 - **The residual window in duplicate checks.** Two *concurrent* `reply_comment` calls with the same body can both pass the pre-check before either posts. The check protects sequential retries, which is the failure mode that was observed. Concurrent folder creation is covered by GitHub's own 422 plus the lookup in F5.
