@@ -81,6 +81,8 @@ Returns: PR number, PR URL, deep link to the annotation desk (menxia) `https://m
 
 Copy destination: `docs` land in `docs/<basename>`; `assets` land in `docs/assets/…` — if `/assets/` appears in the source path, **preserve the entire segment after it**, otherwise use the basename. Referenced in the text via relative paths starting with `assets/`.
 
+**Files only land inside the temporary worktree (2026-12 addition).** `assets` and `facts` take absolute paths, like `docs`. An asset stays under `docs/assets/` and a fact file under `knowledge/`: the preserved segment may not contain a `..`, `.` or empty path segment, nor one named `.git` (in any letter case), and the destination may not pass through a symlink in the worktree. All entries are checked first; if one fails, the whole folder is refused before any file is copied.
+
 **`monolingual: true` (added 2026-07-31)**: **appends** this folder's document paths to `docs/.monolingual` on the folder's own branch (append, never overwrite — entries inherited from main must not be lost; losing one means those folders get hard-failed by Rule 1 on their next pass, and nobody notices immediately). It rides into main with the folder, and folders cut from main afterwards inherit it. Same model as `.payload`.
 
 Why it was added: D9 introduced this exemption, but **it had never once been usable** — it is a file inside the repo, while `open_folder` only copies `docs` to `docs/<basename>`, so no path could create or append to it. The third (cross-system) review recorded this as "the registry files are unreachable" and it was filed as theoretical; in practice #31 (the 22-chapter 官制史) spent its whole life reporting 22 false hard findings — and **a check that starts reporting false red is a check people learn to ignore**.
@@ -99,6 +101,8 @@ assets:  string[]?
 ```
 
 Returns: structured findings[], each containing `severity: error | warn`, `rule`, `message`, `file`. See §5.1 for the rule list.
+
+**Where it runs (2026-12 addition).** As shipped, `lint_folder` takes `worktree` / `ref` / `base` and reads a git worktree. `worktree` must be the configured review checkout (`ZHUPI_REVIEW_PATH`) or a directory that `git worktree list` reports for it and that is still a worktree of that repository on disk (its `.git` points back into the review checkout's own git directory); any other directory is refused without running git in it. `ref` and `base` must be plain ref names (same rules as a branch name; `HEAD` and `main` allowed) and are passed to git after `--end-of-options`. For these read-only git calls five settings are switched off: the file-system monitor (`core.fsmonitor`), hooks (`core.hooksPath`), the `ext` transport (`protocol.ext.allow`), and fetching into submodules (`fetch.recurseSubmodules`, `submodule.recurse`). They need git 2.24 or newer; an older git is reported as such, not as a house-style finding.
 
 **One fewer rule can be checked.** The existing `folder-lint.sh` runs inside the folder repo worktree, getting the folder's documents via `git diff origin/main...HEAD`, thus enabling "branch base" checks. `lint_folder` receives paths scattered locally, outside any relevant git tree, so it only runs rules 1-4 (bilingual pairs / reciprocal headers / `.payload` exceptions / broken images). **"Branch base" only runs inside `open_folder`** — by then the server has its own worktree, and the git context is complete. This difference must be explicitly declared in the `lint_folder` return, otherwise it provides a false sense of security that the "house style is compliant".
 

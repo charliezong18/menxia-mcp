@@ -81,6 +81,8 @@ track: {                       折务追踪（review #61 批定，2026-07-31）�
 
 拷入位置：`docs` 落 `docs/<basename>`；`assets` 落 `docs/assets/…`——源路径里出现 `/assets/` 就**保留它后面的整段**，否则用 basename。正文里按 `assets/` 打头的相对路径引用。
 
+**文件只落在临时 worktree 里（2026-12 补）。** `assets` 和 `facts` 与 `docs` 一样只收绝对路径。附件待在 `docs/assets/` 之内，事实档待在 `knowledge/` 之内：保留下来的那一段里不能有 `..` / `.` / 空路径段，也不能有叫 `.git` 的路径段（不分大小写），落点也不能经过 worktree 里的符号链接。所有条目先验完；有一条不合规，整折在拷任何文件之前拒收。
+
 **`monolingual: true`（2026-07-31 补）**：往折自己的分支上的 `docs/.monolingual` **追加**本折的文档路径（不覆盖 —— 从 main 继承来的条目一条都不能丢，丢了那几折下次又被规则 1 判死），随折 merge 进 main，之后从 main 切的折自动继承。这与 `.payload` 同一个模型。
 
 为什么补：D9 加了这个豁免，但**它从加上起一次都没能用上** —— 那是个仓内文件，而 `open_folder` 只把 `docs` 拷成 `docs/<basename>`，没有任何路径能创建或追加它。第三轮跨系统评审记过「登记表文件够不着」，当时归成理论问题；实际后果是 #31（22 章官制史）长期在巡检里报 22 条假硬伤 —— **一个开始报假红的检查，人就学会忽略它**。
@@ -99,6 +101,8 @@ assets:  string[]?
 ```
 
 返回：结构化 findings[]，每条含 `severity: error | warn`、`rule`、`message`、`file`。规则清单见 §5.1。
+
+**在哪儿跑（2026-12 补）。** 实际交付的 `lint_folder` 收 `worktree` / `ref` / `base`，读的是 git 工作树。`worktree` 只认配置的敕草仓检出目录（`ZHUPI_REVIEW_PATH`）和 `git worktree list` 报出来的、它名下的目录，而且那个目录在盘上得仍是这个仓的工作树（它的 `.git` 指回敕草仓自己的 git 目录）；别的目录一律拒，且不在里面跑 git。`ref` / `base` 只收分支名这样的写法（规矩同分支名，`HEAD` 与 `main` 放行），传给 git 时放在 `--end-of-options` 之后。这几次只读的 git 调用关掉五项设置：文件系统监视（`core.fsmonitor`）、hooks（`core.hooksPath`）、`ext` 传输（`protocol.ext.allow`）、fetch 递归进子模块（`fetch.recurseSubmodules`、`submodule.recurse`）。它们要 git 2.24 以上；git 太旧会照实报成版本问题，不报成体例问题。
 
 **能查的规则少一条。** 现有 `folder-lint.sh` 是在敕草仓工作树里跑的，靠 `git diff origin/main...HEAD` 拿本折文档，因而能做「分支基点」检查。`lint_folder` 拿到的是散落在本机的路径、不在任何相关 git 树里，所以它只跑规则 1-4（双语对 / 互链头 / `.payload` 例外 / 断图）。**「分支基点」只在 `open_folder` 内部跑**——那时 server 已经有自己的 worktree，git 上下文齐备。这个差异要在 `lint_folder` 的返回里显式声明，否则会给出「体例合格」的假安心。
 
