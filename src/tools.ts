@@ -405,7 +405,8 @@ export async function handleTool(
             bodyTruncatedNote:
               `${cut.map((n) => `#${n}`).join(' / ')} 里有已处理过的超长判只给了前 ${BODY_CAP} 字` +
               '（带 bodyTruncated: true 的那几条，bodyLength 是原文字数）。' +
-              `要全文：read_comments({ pr: ${cut[0]}, full: true })`,
+              (cut.length > 1 ? '要全文：这几折各读一次，例如 ' : '要全文：') +
+              `read_comments({ pr: ${cut[0]}, full: true })`,
           }
         : {}),
       // handledIds **从 conversation 推**，不再单独读一遍状态文件。

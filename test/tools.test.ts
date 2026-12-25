@@ -274,6 +274,14 @@ describe('read_comments：主人写的整段话读得全（工具层）', () => 
     expect(out.bodyTruncatedNote).toMatch(/#9/);
     expect(out.bodyTruncatedNote).not.toMatch(/#8/);
     expect(out.bodyTruncatedNote).toMatch(/full: true/);
+    expect(out.bodyTruncatedNote).toMatch(/各读一次/);
+  });
+
+  it('只读一折（传 pr）时同样附那句说明', async () => {
+    const out = await reader([folder(7, [CUT, item(12)])]).call({ pr: 7 });
+    expect(out.bodyTruncatedNote).toMatch(/#7/);
+    expect(out.bodyTruncatedNote).toMatch(/read_comments\(\{ pr: 7, full: true \}\)/);
+    expect(out.bodyTruncatedNote).not.toMatch(/各读一次/);
   });
 
   it('没有截过的判 → 不附那句说明（别让人以为还有没读到的）', async () => {
