@@ -83,7 +83,7 @@ Hazards are ordered by where they occur in the flow: stage, lint, push, then `PO
 Two rules were added after this pass. Tests: `test/containment.test.ts`.
 
 - **`open_folder` only writes inside its temporary worktree.** `assets` and `facts` must be absolute paths; an asset stays under `docs/assets/` and a fact file under `knowledge/` (no `..`, `.` or empty segment in the preserved part, no symlink on the way). Everything is validated before the first copy, so a refused call leaves no file, branch or worktree behind.
-- **`lint_folder` only runs git in the review checkout.** `worktree` must be the configured checkout or one of its `git worktree list` entries; `ref` / `base` must be plain ref names and go after `--end-of-options`. Every git call on the read-only lint path passes `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never` from one helper in `src/snapshot.ts`.
+- **`lint_folder` only runs git in the review checkout.** `worktree` must be the configured checkout or one of its `git worktree list` entries whose `.git` still points back into that checkout's own git directory; `ref` / `base` must be plain ref names and go after `--end-of-options` (git 2.24 or newer; an older git is reported as a version problem). Every git call on the read-only lint path passes `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never` from one helper in `src/snapshot.ts`.
 
 ## Known limits (not fixed here)
 

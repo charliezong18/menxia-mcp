@@ -32,7 +32,7 @@ import {
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { basename, join, normalize } from 'node:path';
+import { basename, isAbsolute, join, normalize } from 'node:path';
 import { reviewPath } from './config.js';
 import { fail, isFailure } from './errors.js';
 import { tryGit as readGit } from './snapshot.js';
@@ -526,6 +526,13 @@ function refuseLinkedTarget(wt: string, rel: string): void {
  * （`ZHUPI_REVIEW_PATH`），和 git 自己报出来的、它名下的工作树（`git worktree list`）。
  * 别的目录一律拒 —— **在那个目录里一条 git 都不跑**。返回规整后的真实路径，后面的 git 用它。
  *
+ * 登记过还不够，**目录此刻得仍然是敕草仓的工作树**（登记是按路径记的，路径上的东西会变）。
+ * 判据全靠读盘，问 git 也只在配置的检出目录里问：
+ *   · 名下的工作树：`<目录>/.git` 是普通文件（不是链接、不是目录），里面 `gitdir:` 指的地方
+ *     取真实路径后落在「敕草仓公共 git 目录」的 `worktrees/` 之下；
+ *   · 主检出目录：`<目录>/.git` 是普通目录，而且就是那个公共 git 目录。
+ * 配置的检出目录本身照旧直接认。
+ *
  * 为什么放在这里：哪些目录算敕草仓的工作树，是「唯一碰敕草仓的模块」该回答的问题；
  * 而且比的是真实路径（同一个目录经符号链接有两种写法，macOS 的临时目录就是），要读盘。
  */
@@ -541,15 +548,42 @@ export function reviewWorktree(dir: string, repo: string = reviewPath()): string
       return null;
     }
   };
-  const roots = [repo, ...listed.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length))];
   const want = real(dir);
-  if (want !== null && roots.some((r) => real(r) === want)) return want;
+  const roots = listed.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length));
+  if (want !== null) {
+    if (real(repo) === want) return want;
+    // 检查与随后的 git 调用之间目录又被换掉的情形，不在这条检查之内（已知，接受）。
+    if (roots.some((r) => real(r) === want) && stillOfRepo(want, repo, real)) return want;
+  }
   return fail({
     kind: 'badInput',
     what: `lint_folder 只查敕草仓：${dir} 不是 git 工作树，或不属于敕草仓`,
     hint: `worktree 传 ${repo}，或它名下 git worktree list 列出的目录（要给工作树的根，不是子目录）。` +
       '查别的分支不用换目录：传 ref: "origin/<分支>"。',
   });
+}
+
+/**
+ * `dir`（已是真实路径、且在登记里）此刻是否仍是 `repo` 这个仓的工作树。只读盘，不在 `dir` 里跑 git。
+ * 公共 git 目录从 `repo`（配置的检出目录）问出来，不从 `dir` 问。
+ */
+function stillOfRepo(dir: string, repo: string, real: (p: string) => string | null): boolean {
+  const said = readGit(repo, ['rev-parse', '--git-common-dir']);
+  const common = said === null || said === '' ? null : real(isAbsolute(said) ? said : join(repo, said));
+  if (common === null) return false;
+  const dotGit = join(dir, '.git');
+  try {
+    const st = lstatSync(dotGit);
+    if (st.isDirectory()) return real(dotGit) === common;
+    if (!st.isFile()) return false;
+    const target = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readFileSync(dotGit, 'utf8'))?.[1];
+    if (!target) return false;
+    const admin = real(isAbsolute(target) ? target : join(dir, target));
+    const home = real(join(common, 'worktrees'));
+    return admin !== null && home !== null && admin.startsWith(`${home}/`);
+  } catch {
+    return false;
+  }
 }
 
 /**
