@@ -410,21 +410,22 @@ function mustBeAbsolute(what: 'assets' | 'facts', src: string): void {
  * 落点必须老老实实待在它该在的目录里（附件 = `docs/assets/`，事实档 = `knowledge/`）。
  *
  * 规矩：`/assets/`、`/knowledge/` 之后那一段原样拼进仓内路径，所以那一段的**每个路径段**
- * 都不能是 `..` / `.` / 空（空 = 开头的 `/`、连写的 `//`、结尾的 `/`）。
+ * 都不能是 `..` / `.` / 空（空 = 开头的 `/`、连写的 `//`、结尾的 `/`），也不能叫 `.git`
+ * （不分大小写 —— 那是 git 自己的目录名，不是放附件、事实档的地方）。
  * 出现了就拒，不去「规整」—— 规整完落到哪儿，调用方未必想得到。
  * 末尾那句 `normalize` 是同一条规矩的第二道：规整后的结果必须仍以该目录开头。
  */
 function contained(root: 'docs/assets/' | 'knowledge/', tail: string, src: string): string {
   const rel = `${root}${tail}`;
-  const odd = tail.split('/').some((seg) => seg === '' || seg === '.' || seg === '..');
+  const odd = tail.split('/').some((seg) => seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git');
   if (odd || !normalize(rel).startsWith(root)) {
     return fail({
       kind: 'worktree',
-      what: `这个文件只能落在 ${root} 之内，路径段里不能有 .. / . / 空段：${src}`,
+      what: `这个文件只能落在 ${root} 之内，路径段里不能有 .. / . / 空段，也不能叫 .git：${src}`,
       hint: (root === 'knowledge/'
         ? '仓内路径取的是源路径里 /knowledge/ 之后的那一段'
         : '仓内路径取的是源路径里 /assets/ 之后的那一段（没有 /assets/ 就取文件名）') +
-        '，原样拼上去。把源路径写成不带 .. 的绝对路径再来。',
+        '，原样拼上去。把源路径写成不带 .. 的绝对路径再来；路径段叫 .git 的换个名字。',
     });
   }
   return rel;
@@ -495,8 +496,8 @@ function planTargets(req: Pick<StageRequest, 'docs' | 'assets' | 'facts'>): Targ
 /**
  * 落点在 worktree 里**不许经过符号链接**（中间目录不行，文件本身也不行）。
  *
- * 上面 `contained()` 管的是路径怎么写；这里管的是盘上实际长什么样 —— 仓里若已有一个
- * 入了库的链接，写法再规矩的路径也会顺着它落到别处。从 worktree 根起逐段看：
+ * 上面 `contained()` 管的是路径怎么写；这里管的是盘上实际长什么样：落点一路上只能是
+ * 普通目录 / 普通文件。从 worktree 根起逐段看：
  * 已经存在的段必须是普通目录 / 普通文件；还不存在的段之后都是这次新建的，不用再看。
  *
  * 源文件那一侧不管：它是调用方点名的本机文件，是不是链接拷到的都是同一份内容。
@@ -532,6 +533,8 @@ function refuseLinkedTarget(wt: string, rel: string): void {
  *     取真实路径后落在「敕草仓公共 git 目录」的 `worktrees/` 之下；
  *   · 主检出目录：`<目录>/.git` 是普通目录，而且就是那个公共 git 目录。
  * 配置的检出目录本身照旧直接认。
+ * 「真实路径」一律交给系统去解析（先跟符号链接、再算 `..`）：git 顺着指针走到哪儿，这里就得算到哪儿。
+ * 指针文件按原样字节认，不是规整 UTF-8 的不认。
  *
  * 为什么放在这里：哪些目录算敕草仓的工作树，是「唯一碰敕草仓的模块」该回答的问题；
  * 而且比的是真实路径（同一个目录经符号链接有两种写法，macOS 的临时目录就是），要读盘。
@@ -543,7 +546,7 @@ export function reviewWorktree(dir: string, repo: string = reviewPath()): string
   }
   const real = (p: string): string | null => {
     try {
-      return realpathSync(p);
+      return realpathSync.native(p);
     } catch {
       return null;
     }
@@ -552,7 +555,7 @@ export function reviewWorktree(dir: string, repo: string = reviewPath()): string
   const roots = listed.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice('worktree '.length));
   if (want !== null) {
     if (real(repo) === want) return want;
-    // 检查与随后的 git 调用之间目录又被换掉的情形，不在这条检查之内（已知，接受）。
+    // 判的是调用这一刻盘上的样子。
     if (roots.some((r) => real(r) === want) && stillOfRepo(want, repo, real)) return want;
   }
   return fail({
@@ -576,9 +579,14 @@ function stillOfRepo(dir: string, repo: string, real: (p: string) => string | nu
     const st = lstatSync(dotGit);
     if (st.isDirectory()) return real(dotGit) === common;
     if (!st.isFile()) return false;
-    const target = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(readFileSync(dotGit, 'utf8'))?.[1];
+    // 指针按原样字节认：读成文字再编回去得一字节不差 —— 这里认的名字得和 git 读到的是同一个。
+    const bytes = readFileSync(dotGit);
+    const text = bytes.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(bytes)) return false;
+    const target = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(text)?.[1];
     if (!target) return false;
-    const admin = real(isAbsolute(target) ? target : join(dir, target));
+    // 相对指针原样接在目录后面交给系统解析，不先按字面规整。
+    const admin = real(isAbsolute(target) ? target : `${dir}/${target}`);
     const home = real(join(common, 'worktrees'));
     return admin !== null && home !== null && admin.startsWith(`${home}/`);
   } catch {

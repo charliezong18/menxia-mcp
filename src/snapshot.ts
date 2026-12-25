@@ -31,16 +31,21 @@ export interface SnapshotOpts {
 export class NotAGitWorktree extends Error {}
 
 /**
- * 只读路径上的 git **关掉三项设置**。这条路只读只报，用不着它们；
+ * 只读路径上的 git **关掉五项设置**。这条路只读只报，用不着它们；
  * 命令行上的 `-c` 压过仓库自己的配置，所以写在这里就是定论。只有这一处 —— lint / 巡检 /
- * 认工作树的每一次 git 都从下面的 `raw()` 走。关掉的就是这三项，各管一件事：
+ * 认工作树的每一次 git 都从下面的 `raw()` 走。关掉的就是这五项：
  *   · `core.fsmonitor=false` —— 文件系统监视（`status` / `diff` 刷索引时用的）；
  *   · `core.hooksPath=/dev/null` —— 仓里的 hooks（`fetch` 更新引用、`status` 回写索引时触发的）；
- *   · `protocol.ext.allow=never` —— `ext` 传输（`fetch` 的远端用的）。
- * **这三项只是第二道**；第一道是 `lint_folder` 只认敕草仓自己的工作树
+ *   · `protocol.ext.allow=never` —— `ext` 传输（`fetch` 的远端用的）；
+ *   · `fetch.recurseSubmodules=false`、`submodule.recurse=false` —— `fetch` 递归进子模块
+ *     （两项管的是同一件事，仓库配置里写哪一项都能打开它，所以两项都关）。
+ * **这五项只是第二道**；第一道是 `lint_folder` 只认敕草仓自己的工作树
  * （`worktree.ts` 的 `reviewWorktree`）—— 别的目录根本不进来。
  */
-const NO_REPO_PROGRAMS = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never'];
+const NO_REPO_PROGRAMS = [
+  '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never',
+  '-c', 'fetch.recurseSubmodules=false', '-c', 'submodule.recurse=false',
+];
 
 /**
  * ref / base 是调用方给的，一律放在 `--end-of-options` 之后：git 只把它当修订名，
@@ -93,10 +98,10 @@ export class GitTooOld extends Error {}
 function classify(e: unknown): 'missing' | never {
   const code = (e as NodeJS.ErrnoException)?.code;
   if (code === 'ENOBUFS') throw new GitOutputTooLarge('git 输出超过 64 MB —— 这是工具限制，不是「文件不存在」');
-  // git 说它不认这个选项（三种措辞，随子命令而不同）。只认「不认选项」这一类报错，
-  // 不看 ref 名 —— 名字里碰巧带这几个字的分支查不到，照旧算「没有」。
+  // git 说它不认这个选项（三种措辞，随子命令而不同）。只认 git 自己以这三种措辞**起头**的报错行；
+  // 报错行中间引到的名字不看 —— ref 名、文件名里碰巧带这几个字的查不到，照旧算「没有」。
   const stderr = String((e as { stderr?: unknown })?.stderr ?? '');
-  if (/(unknown option|invalid option|unrecognized argument)\W{1,4}end-of-options/.test(stderr)) {
+  if (/^(error: unknown option `|error: invalid option: --|fatal: unrecognized argument: --)end-of-options/m.test(stderr)) {
     throw new GitTooOld('git 版本过旧（需要 2.24 以上）：这台机器的 git 不认 --end-of-options，体例检查跑不了。升级 git 再来。');
   }
   return 'missing';
