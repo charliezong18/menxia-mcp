@@ -129,6 +129,23 @@ describe('落点规则：仓内路径只由 /assets/、/knowledge/ 之后那一�
     }
   });
 
+  it('附件和事实档的路径段不能叫 .git（不分大小写）', () => {
+    for (const bad of ['/w/assets/.git/x.png', '/w/assets/a/.GIT/x.png', '/w/out/.git']) {
+      const e = (() => { try { return assetTarget(bad); } catch (x) { return x; } })();
+      expect(isFailure(e), bad).toBe(true);
+      expect(String((e as Error).message), bad).toMatch(/docs\/assets/);
+    }
+    for (const bad of ['/w/knowledge/p/.git/x.md', '/w/knowledge/.Git/FACTS.md', '/w/knowledge/p/.git']) {
+      const e = (() => { try { return factsTarget(bad); } catch (x) { return x; } })();
+      expect(isFailure(e), bad).toBe(true);
+      expect(String((e as Error).message), bad).toMatch(/knowledge\//);
+    }
+    // 对照：只是名字里带这几个字的照常可用
+    expect(assetTarget('/w/assets/.gitkeep')).toBe('docs/assets/.gitkeep');
+    expect(assetTarget('/w/assets/x.git/a.png')).toBe('docs/assets/x.git/a.png');
+    expect(factsTarget('/w/knowledge/p/.github.md')).toBe('knowledge/p/.github.md');
+  });
+
   it('附件和事实档的源路径必须是绝对路径', () => {
     expect(() => assetTarget('out/assets/x.png')).toThrow(/assets 得是本机绝对路径/);
     expect(() => factsTarget('out/knowledge/p/FACTS.md')).toThrow(/facts 得是本机绝对路径/);
@@ -441,6 +458,19 @@ describe('lint_folder：ref / base 只当修订名', () => {
     await expect(lintTool({ worktree: fx.repo })).rejects.toThrow(/git 版本过旧（需要 2\.24 以上）/);
     expect(() => collect({ worktree: fx.repo, skipFetch: true })).toThrow(/git 版本过旧/);
   }, 30_000);
+
+  it('git 太旧只按 git 自己的报错行来认：文件名里带相近字样的文档照常按体例查', async () => {
+    const fx = lintFixture();
+    const odd = 'docs/invalid option --end-of-options.zh-CN.md';
+    writeFileSync(join(fx.repo, odd), ZH('x'));
+    git(fx.repo, ['add', '-A']);
+    git(fx.repo, ['commit', '-q', '-m', 'odd name']);
+    expect(collect({ worktree: fx.repo, skipFetch: true }).changed).toContain(odd);
+    // 缺英文版是体例结论，照实报出来；不报成 git 版本问题
+    const r = await lintTool({ worktree: fx.repo });
+    expect(r.ok).toBe(false);
+    expect(r.findings.some((f) => f.severity === 'hard')).toBe(true);
+  }, 30_000);
 });
 
 describe('lint_folder：只在敕草仓的工作树里跑 git', () => {
@@ -557,6 +587,55 @@ describe('lint_folder：只在敕草仓的工作树里跑 git', () => {
     expect((await lintTool({ worktree: linked.dir })).ok).toBe(true);
   }, 30_000);
 
+  /** 一个不是敕草仓的 git 目录，配了自己的远端和 fsmonitor。git 拿它 fetch 过，就会留下 FETCH_HEAD。 */
+  function otherGitDir(fx: Fx, gitDir: string, program: string): { fetched: () => boolean } {
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', gitDir]);
+    git(gitDir, ['remote', 'add', 'origin', fx.origin]);
+    git(gitDir, ['config', 'core.fsmonitor', program]);
+    return { fetched: () => existsSync(join(gitDir, 'FETCH_HEAD')) };
+  }
+
+  it('worktree 只认敕草仓自己的工作树：.git 指针的落点按系统解析路径的方式算', async () => {
+    const fx = lintFixture();
+    const p = probe(fx);
+    const linked = linkedWorktree(fx);
+    const pointer = join(linked.dir, '.git');
+    const genuine = readFileSync(pointer, 'utf8');
+    const root = realpathSync(fx.scratch);
+    const tail = relative(root, genuine.trim().slice('gitdir: '.length));
+    // 系统解析路径是先跟符号链接、再算 `..`。下面两种写法（绝对、相对）按这个算，
+    // 落点都是另一个 git 目录，不在敕草仓的 git 目录里。
+    mkdirSync(join(root, 'far', 'x', 'y'), { recursive: true });
+    symlinkSync(join(root, 'far', 'x', 'y'), join(root, 'hop'));
+    const other = otherGitDir(fx, join(root, 'far', 'x', tail), p.program);
+    for (const target of [`${root}/hop/../${tail}`, `../hop/../${tail}`]) {
+      writeFileSync(pointer, `gitdir: ${target}\n`);
+      expect(git(fx.repo, ['worktree', 'list', '--porcelain']), target).toContain(linked.listedAs);
+      await expect(lintTool({ worktree: linked.dir }), target).rejects.toThrow(/只查敕草仓/);
+      expect(other.fetched(), target).toBe(false);
+      expect(p.ran(), target).toBe(false);
+    }
+    // 对照：原样放回去，照常可查
+    writeFileSync(pointer, genuine);
+    expect((await lintTool({ worktree: linked.dir })).ok).toBe(true);
+  }, 30_000);
+
+  it('worktree 只认敕草仓自己的工作树：.git 指针按原样字节认，不是规整 UTF-8 的不算', async () => {
+    const fx = lintFixture();
+    const linked = linkedWorktree(fx);
+    const pointer = join(linked.dir, '.git');
+    const genuine = readFileSync(pointer, 'utf8');
+    const root = realpathSync(fx.scratch);
+    // 指针里有一个不成 UTF-8 的字节。把它当文字读出来的是另一个名字 ——
+    // 那个名字在盘上有没有、指着哪儿，都不作数。
+    symlinkSync(genuine.trim().slice('gitdir: '.length), join(root, 'n\uFFFD'));
+    writeFileSync(pointer, Buffer.concat([Buffer.from(`gitdir: ${root}/n`), Buffer.from([0xff, 0x0a])]));
+    await expect(lintTool({ worktree: linked.dir })).rejects.toThrow(/只查敕草仓/);
+    // 对照：原样放回去，照常可查
+    writeFileSync(pointer, genuine);
+    expect((await lintTool({ worktree: linked.dir })).ok).toBe(true);
+  }, 30_000);
+
   it('对照：工作树的 .git 指针写成相对路径也认', async () => {
     const fx = lintFixture();
     const linked = linkedWorktree(fx);
@@ -609,6 +688,28 @@ describe('lint_folder：只在敕草仓的工作树里跑 git', () => {
       expect(r.findings.filter((f) => f.rule === 9)).toEqual([]);
       expect(git(fx.repo, ['rev-parse', '--verify', 'refs/remotes/origin/extra'])).toMatch(/^[0-9a-f]{40}$/);
       expect(p.ran()).toBe(false);
+    }, 30_000);
+
+    it('只读的 fetch 不进子模块，哪怕仓库配置里要它进 —— 子模块配置指向的程序不运行', async () => {
+      const fx = lintFixture();
+      const p = probe(fx);
+      // 敕草仓里一个已检出的子模块，它自己的配置给远端指了一个程序
+      const upstream = join(fx.scratch, 'upstream');
+      execFileSync('git', ['init', '-q', '-b', 'main', upstream]);
+      writeFileSync(join(upstream, 'f'), 'x\n');
+      git(upstream, ['add', '-A']);
+      git(upstream, ['commit', '-q', '-m', 'init']);
+      git(fx.repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', upstream, 'sub']);
+      git(fx.repo, ['commit', '-q', '-m', 'sub']);
+      git(join(fx.repo, 'sub'), ['config', 'remote.origin.uploadpack', `${p.program} ; git-upload-pack`]);
+      for (const key of ['fetch.recurseSubmodules', 'submodule.recurse']) {
+        git(fx.repo, ['config', key, 'true']);
+        const r = await lintTool({ worktree: fx.repo });
+        expect(r.ok, key).toBe(true);
+        expect(r.findings.filter((f) => f.rule === 9), key).toEqual([]);
+        expect(p.ran(), key).toBe(false);
+        git(fx.repo, ['config', '--unset', key]);
+      }
     }, 30_000);
 
     it('ext 传输不放行，哪怕仓库配置里放行了 —— fetch 失败只是一条警告', async () => {
