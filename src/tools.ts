@@ -6,7 +6,7 @@
 // 第一轮评审指出这层零覆盖 —— 而四条高危全在这层，必须能单测。
 
 import { reviewRepo } from './config.js';
-import { conversationEntries, readAll, readFolder, summarize } from './folders.js';
+import { BODY_CAP, conversationEntries, readAll, readFolder, summarize } from './folders.js';
 import { commit, commitUnmark, storePath, type Entry } from './processed.js';
 import { ZhupiFailure } from './errors.js';
 import { hasHard, lint } from './lint.js';
@@ -48,6 +48,12 @@ export const TOOLS = [
       '（他从 GitHub 网页在串里回话，与 agent 回话在 API 里完全同形）\n' +
       '· conversation —— 会话区判。`answered` 是 handled / pending 两值，**取自本地已处理记录，不是推断**；' +
       'fromDesk=true 的是 menxia 因为锚不到行而并入判的涂归\n' +
+      '· conversation[].body —— **要照着办的话一律是全文**：`pending` 的判、`fromDesk=true` 的判从不截断。' +
+      `只有已经记过 handled 的超长判默认只给前 ${BODY_CAP} 字，并且明着标出来：` +
+      '`bodyTruncated: true` = 这条 body 不是全文，`bodyLength` = 原文字数，' +
+      '输出顶层另有一句 `bodyTruncatedNote` 列出是哪几折。' +
+      '**要全文就加 `full: true` 再读一次**（如 `{ pr: 7, full: true }`），那时一条都不截。' +
+      '别拿截过的 body 当他的原话去引用或照办\n' +
       '· inline[].answered —— 只在 fromDesk=true 时有意义；fromDesk=false 表示这条根批注' +
       '不是从门下来的（可能是他从 GitHub 网页发的，也可能是 agent 自己发的），此时看 attention。' +
       '`orphan=true` 表示它回复的根批注不在结果里（根被删），一律按未回处理\n' +
@@ -58,6 +64,10 @@ export const TOOLS = [
       type: 'object',
       properties: {
         pr: { type: 'integer', minimum: 1, description: '折号。强烈建议传——不传等于全量拉取' },
+        full: {
+          type: 'boolean',
+          description: '默认 false。true = 判正文全部给全文（已处理过的超长判也不截）；看到 bodyTruncated 时用它',
+        },
       },
       additionalProperties: false,
     },
@@ -343,7 +353,12 @@ export function parseIds(raw: unknown): number[] {
  * 不给 handledIds、把 refreshed 说成早就记过……），因为这层的**行为**只被
  * `npm run acceptance` 护着，而它要联网 + 真仓，不在 `npm test` 里。
  */
-export type ToolDeps = { entries: typeof conversationEntries };
+export type ToolDeps = {
+  entries: typeof conversationEntries;
+  /** read_comments 的两个取数口，不给就用真的。可注入是为了离线测「full 有没有真传下去」。 */
+  readFolder?: typeof readFolder;
+  readAll?: typeof readAll;
+};
 const REAL_DEPS: ToolDeps = { entries: conversationEntries };
 
 export async function handleTool(
@@ -358,12 +373,28 @@ export async function handleTool(
     return { repo: ref.slug, state, folders: (await readAll(state, ref)).map(summarize) };
   }
   if (name === 'read_comments') {
-    rejectUnknownKeys('read_comments', args, ['pr']);
+    rejectUnknownKeys('read_comments', args, ['pr', 'full']);
     const pr = parsePr(args.pr);
-    const folders = pr === undefined ? await readAll('open', ref) : [await readFolder(pr, ref)];
+    if (args.full !== undefined && typeof args.full !== 'boolean') {
+      throw new ZhupiFailure({ kind: 'badInput', what: `full 得是布尔，收到 ${JSON.stringify(args.full)}` });
+    }
+    const opts = { full: args.full === true };
+    const folders = pr === undefined
+      ? await (deps.readAll ?? readAll)('open', ref, opts)
+      : [await (deps.readFolder ?? readFolder)(pr, ref, undefined, opts)];
+    // 截断不许是静默的：描述里讲过一遍，但读输出的时候未必还记得描述，所以输出里再说一次。
+    const cut = folders.filter((f) => f.ok && f.conversation.some((c) => c.bodyTruncated === true)).map((f) => f.number);
     return {
       repo: ref.slug,
       stateFile: storePath(),
+      ...(cut.length > 0
+        ? {
+            bodyTruncatedNote:
+              `${cut.map((n) => `#${n}`).join(' / ')} 里有已处理过的超长判只给了前 ${BODY_CAP} 字` +
+              '（带 bodyTruncated: true 的那几条，bodyLength 是原文字数）。' +
+              `要全文：read_comments({ pr: ${cut[0]}, full: true })`,
+          }
+        : {}),
       // handledIds **从 conversation 推**，不再单独读一遍状态文件。
       // 第二轮评审抓到：裸 Object.keys(store[pr]) 绕过了「他改过就重新 pending」这条判据，
       // 于是同一个响应里同一条 id 既 handled 又 pending —— 而工具描述正教人用

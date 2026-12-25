@@ -129,7 +129,10 @@ export interface ConversationItem {
   answered: ConversationVerdict;
   /** 服务端最后修改时间，`mark_handled` 要拿它记水位 */
   updatedAt: string;
-  /** true = body 被截断了（超长判）。要全文走 `gh api` */
+  /**
+   * true = body 只给了开头（只会出现在**已处理过**的超长判上；pending 和 fromDesk 的永远是全文）。
+   * 要全文：`read_comments` 加 `full: true`
+   */
   bodyTruncated?: boolean;
   /** 原始长度，配 bodyTruncated 一起给 */
   bodyLength?: number;

@@ -1,5 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ZhupiFailure } from '../src/errors.js';
+import { save } from '../src/processed.js';
 
 // folders.ts 在第一轮代码评审时是**零测试**，而 404 消歧与「一折坏不能拖垮全仓」
 // 都是关键路径。这里用 mock 掉 github.ts 的方式补上。
@@ -142,5 +146,100 @@ describe('每次取数都带页护栏（评审：v1 漏了 reviews，而它是�
     for (const [route, , opts] of calls) {
       expect((opts as { pageGuard?: unknown })?.pageGuard, `${route} 没传 pageGuard`).toBeTruthy();
     }
+  });
+});
+
+describe('read_comments：主人写的整段话读得全', () => {
+  // 一段分两点的长话，要紧的那句在后半段——只给开头的话，读的人照着办就会办错。
+  const LONG = `第一点：${'结构要改。'.repeat(150)}\n\n第二点：${'先别对外发。'.repeat(100)}\n\n（全文完）`;
+  const AT = '2026-12-25T02:00:00Z';
+  const issue = (id: number, body: string) => ({ id, body, created_at: AT, updated_at: AT, user: { login: 'o' } });
+  // 阅读台把锚不到行的几条批注并成**一条**判：五条批注共用一个 id。
+  const NOTES = [1, 2, 3, 4, 5].map((i) => `> ${'被引用的原文'.repeat(12)}\n\n第 ${i} 条意见：${'这里需要改，理由如下。'.repeat(8)}`);
+  const DESK_REVIEW = { id: 9001, submitted_at: AT, body: `以下涂归锚定不到可批注行（或写于旧版本），并入判：\n\n${NOTES.join('\n\n---\n\n')}` };
+  /** 顺序有讲究：routeMock 按 includes 匹配，单折那条 route 是其余几条的前缀，得放最后。 */
+  const serve = (issueComments: unknown[], reviews: unknown[] = []) => routeMock({
+    '/issues/': issueComments,
+    '/reviews': reviews,
+    '/pulls/{pull_number}/comments': [],
+    '/pulls/{pull_number}': pull(7),
+    '/pulls': [pull(7)],
+  });
+  const handled = (...ids: number[]) => ({ '7': Object.fromEntries(ids.map((id) => [String(id), AT])) });
+
+  it('还没处理的判：给全文，不带截断标记', async () => {
+    serve([issue(11, LONG)]);
+    const c = (await readFolder(7, REF, {})).conversation[0]!;
+    expect(c.answered).toBe('pending');
+    expect(c.body).toBe(LONG);
+    expect(c.bodyTruncated).toBeUndefined();
+  });
+
+  it('阅读台并成一条的几条批注（fromDesk）：一条不少', async () => {
+    serve([], [DESK_REVIEW]);
+    const c = (await readFolder(7, REF, {})).conversation[0]!;
+    expect(c.fromDesk).toBe(true);
+    for (let i = 1; i <= 5; i += 1) expect(c.body, `第 ${i} 条`).toContain(`第 ${i} 条意见`);
+    expect(c.bodyTruncated).toBeUndefined();
+  });
+
+  it('fromDesk 的判确定是他写的：记过已处理也照样给全文', async () => {
+    serve([], [DESK_REVIEW]);
+    const c = (await readFolder(7, REF, handled(9001))).conversation[0]!;
+    expect(c.answered).toBe('handled');
+    for (let i = 1; i <= 5; i += 1) expect(c.body, `第 ${i} 条`).toContain(`第 ${i} 条意见`);
+    expect(c.bodyTruncated).toBeUndefined();
+  });
+
+  it('已处理的长判默认只给开头——但凡截了就明着标：bodyTruncated + 原文字数 bodyLength', async () => {
+    serve([issue(11, LONG)]);
+    const c = (await readFolder(7, REF, handled(11))).conversation[0]!;
+    expect(c.answered).toBe('handled');
+    expect(c.body.length).toBeLessThan(LONG.length);
+    expect(c.bodyTruncated).toBe(true);
+    expect(c.bodyLength).toBe(LONG.length);
+  });
+
+  it('full: true → 已处理的长判也给全文，一个字不少', async () => {
+    serve([issue(11, LONG)]);
+    const c = (await readFolder(7, REF, handled(11), { full: true })).conversation[0]!;
+    expect(c.answered).toBe('handled');
+    expect(c.body).toBe(LONG);
+    expect(c.bodyTruncated).toBeUndefined();
+  });
+
+  it('短判不受影响：处理没处理过都原样给', async () => {
+    serve([issue(11, '可'), issue(12, '第三节再想想。')]);
+    const out = (await readFolder(7, REF, handled(11))).conversation;
+    expect(out.map((c) => [c.body, c.bodyTruncated === true])).toEqual([['可', false], ['第三节再想想。', false]]);
+  });
+
+  describe('扫全部折（不传 pr）走同一套规则', () => {
+    // readAll 自己读状态文件（不能注入），所以给它一份临时的，不碰真实的那份。
+    let dir: string, prev: string | undefined;
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'zhupi-folders-'));
+      prev = process.env.ZHUPI_STATE_FILE;
+      process.env.ZHUPI_STATE_FILE = join(dir, 'p.json');
+    });
+    afterEach(() => {
+      if (prev === undefined) delete process.env.ZHUPI_STATE_FILE; else process.env.ZHUPI_STATE_FILE = prev;
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const conv = (out: Awaited<ReturnType<typeof readAll>>) => {
+      const f = out[0]!;
+      if (isFolderError(f)) throw new Error(f.error);
+      return f.conversation;
+    };
+
+    it('还没处理的给全文；已处理的默认截并标出；full: true 全给', async () => {
+      save(handled(11), process.env.ZHUPI_STATE_FILE!);
+      serve([issue(11, LONG), issue(12, LONG)]);
+      const byDefault = conv(await readAll('open', REF));
+      expect(byDefault.map((c) => [c.id, c.answered, c.body === LONG, c.bodyTruncated === true]))
+        .toEqual([[11, 'handled', false, true], [12, 'pending', true, false]]);
+      const full = conv(await readAll('open', REF, { full: true }));
+      expect(full.map((c) => [c.id, c.body === LONG, c.bodyTruncated === true])).toEqual([[11, true, false], [12, true, false]]);
+    });
   });
 });

@@ -93,12 +93,22 @@ async function getPull(ref: RepoRef, pr: number): Promise<RawPull> {
   }
 }
 
-export async function readFolder(pr: number, ref: RepoRef = reviewRepo(), store?: ProcessedStore): Promise<FolderDetail> {
-  // store 可注入：不然单测会去读用户真实的 ~/.zhupi-mcp/processed.json（第二轮评审）。
-  return hydrate(ref, await getPull(ref, pr), store ?? load().store);
+/** 读折的选项。`full: true` = 判正文一律给全文，一条都不截（见 capBody）。 */
+export interface ReadOptions {
+  full?: boolean;
 }
 
-async function hydrate(ref: RepoRef, pull: RawPull, store: ProcessedStore): Promise<FolderDetail> {
+export async function readFolder(
+  pr: number,
+  ref: RepoRef = reviewRepo(),
+  store?: ProcessedStore,
+  opts: ReadOptions = {},
+): Promise<FolderDetail> {
+  // store 可注入：不然单测会去读用户真实的 ~/.zhupi-mcp/processed.json（第二轮评审）。
+  return hydrate(ref, await getPull(ref, pr), store ?? load().store, opts);
+}
+
+async function hydrate(ref: RepoRef, pull: RawPull, store: ProcessedStore, opts: ReadOptions = {}): Promise<FolderDetail> {
   const base = { owner: ref.owner, repo: ref.repo, per_page: PER_PAGE };
   const guard = { kind: 'tooManyComments' as const, repo: ref.slug, pr: pull.number };
   const nf = { kind: 'notFound' as const, repo: ref.slug, pr: pull.number };
@@ -129,7 +139,7 @@ async function hydrate(ref: RepoRef, pull: RawPull, store: ProcessedStore): Prom
   const deskNotes = deskFallbackNotes(reviews);
   const entries = conversationEntriesOf([...issueComments, ...deskNotes]);
   const conversation = classifyConversation(issueComments, deskNotes, handledIds(store, pull.number, entries))
-    .map(capBody);
+    .map((c) => capBody(c, opts.full === true));
   return {
     ok: true,
     number: pull.number,
@@ -159,10 +169,11 @@ const dueField = (pull: RawPull): { due?: string } => {
 export async function readAll(
   state: 'open' | 'merged' = 'open',
   ref: RepoRef = reviewRepo(),
+  opts: ReadOptions = {},
 ): Promise<Array<FolderDetail | FolderError>> {
   const pulls = await listPulls(ref, state);
   const store = load().store;
-  const settled = await Promise.allSettled(pulls.map((p) => hydrate(ref, p, store)));
+  const settled = await Promise.allSettled(pulls.map((p) => hydrate(ref, p, store, opts)));
   const out = settled.map((r, i): FolderDetail | FolderError => {
     if (r.status === 'fulfilled') return r.value;
     const p = pulls[i]!;
@@ -206,15 +217,23 @@ export const summarize = (d: FolderDetail | FolderError): FolderSummary | Folder
 
 /** 某折当前全部会话区 comment id —— 灌水位用（一次清空积压）。 */
 /**
- * 判正文超长就截断。
+ * **已处理过的**判正文超长就截断；要照着办的话一个字都不截。
  *
  * 立项理由是省 context，而第三轮评审实测比值从 3.9× 退到 3.47×，机制很具体：
  * `conversation[].body` 不截断，于是 agent 自己那些千字判被原样搬回 agent 的 context
  * （#30 零 inline 却 6.2 KB）。要逐条回话的场景才需要全文，`attention` 已经有 preview 了。
+ *
+ * 但他的判是要**照着办**的：只给开头，后半段的要求就没人看见；阅读台并成一条的涂归
+ * 更是一截就整条整条地丢。所以只截「读它的人已经读过、办过」的那一类，三种情况不截：
+ * · `pending` —— 还没处理，正等着人照办
+ * · `fromDesk` —— 确定是他写的（阅读台并入判的涂归），处理没处理过都给全文
+ * · 调用方要了 `full`
+ * 截了的一定带 `bodyTruncated` + `bodyLength`，工具输出里另有一句说明怎么拿全文
+ * （tools.ts 的 `bodyTruncatedNote`）—— 截断不许是静默的。
  */
-const BODY_CAP = 600;
-function capBody(c: ConversationItem): ConversationItem {
-  if (c.body.length <= BODY_CAP) return c;
+export const BODY_CAP = 600;
+function capBody(c: ConversationItem, full: boolean): ConversationItem {
+  if (full || c.fromDesk === true || c.answered !== 'handled' || c.body.length <= BODY_CAP) return c;
   return { ...c, body: `${c.body.slice(0, BODY_CAP)}…`, bodyTruncated: true, bodyLength: c.body.length };
 }
 

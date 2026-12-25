@@ -130,7 +130,8 @@ Returns: Folder number, title, branch, **unanswered comment count**.
 ### 3.5 `read_comments` — read comments
 
 ```
-pr: number?    omitted = scan all open folders
+pr:   number?     omitted = scan all open folders
+full: boolean?    default false. true = every conversation comment body is returned in full, none shortened
 ```
 
 Returns:
@@ -145,6 +146,8 @@ folders: [{
 ```
 
 **`answered` is calculated by the server, not returning the raw list for the model to judge itself.** "An inline comment with no reply from our side = unprocessed" is currently re-deduced by the model every time, which is the easiest step to leak. Charlie listing opinions in the conversation area (without highlighting lines) also counts as annotations, so `conversation` similarly carries `answered`.
+
+**What he wrote can always be read in full.** In `conversation[].body`, anything that still has to be acted on is returned complete: conversation comments not yet handled (`pending`) and annotations that menxia merged into one conversation comment because it could not anchor them to a line (`fromDesk`) are never shortened — the latter is several annotations joined into one entry, so cutting it drops whole annotations. Only over-long conversation comments **already recorded as handled** are shortened to their first 600 characters by default (to save context: the reader has already read and acted on them), and the shortening must be explicit: that entry carries `bodyTruncated: true` and the original length `bodyLength`, and the top level of the output adds a `bodyTruncatedNote` saying which folders are affected and how to get the full text. With `full: true` nothing is shortened, so no text is unreachable through this tool.
 
 ### 3.6 `reply_comment` — reply
 
