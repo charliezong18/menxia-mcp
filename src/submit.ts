@@ -175,9 +175,12 @@ export async function openFolder(
   if (!Array.isArray(input.docs) || input.docs.length === 0) {
     return fail({ kind: 'badInput', what: 'docs 要给本机绝对路径，双语一对都要给' });
   }
-  for (const d of input.docs) {
-    if (typeof d !== 'string' || !d.startsWith('/')) {
-      return fail({ kind: 'badInput', what: `docs 得是本机绝对路径，收到 ${JSON.stringify(d)}` });
+  // assets / facts 与 docs 同一条规矩：只收本机绝对路径（落点规则在 worktree.ts，那里还会再验一遍）。
+  for (const [k, list] of [['docs', input.docs], ['assets', input.assets ?? []], ['facts', input.facts ?? []]] as const) {
+    for (const d of list) {
+      if (typeof d !== 'string' || !d.startsWith('/')) {
+        return fail({ kind: 'badInput', what: `${k} 得是本机绝对路径，收到 ${JSON.stringify(d)}` });
+      }
     }
   }
 

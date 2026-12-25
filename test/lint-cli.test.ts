@@ -35,9 +35,14 @@ beforeAll(() => {
   writeFileSync(join(wt, 'docs', 'x.md'), '**English** · [中文](x.zh-CN.md)\n\n![p](assets/gone.png)\n');
   g(wt, 'add', '.');
   g(wt, 'commit', '-qm', 'bad folder');
+  // lint_folder 只认敕草仓自己的工作树 —— 这个临时 clone 就是本文件的「敕草仓」。
+  process.env.ZHUPI_REVIEW_PATH = wt;
 });
 
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+  delete process.env.ZHUPI_REVIEW_PATH;
+  rmSync(root, { recursive: true, force: true });
+});
 
 describe('两个口共用一个核', () => {
   it('**MCP 工具与直接调核的 findings 逐字段相等**', async () => {

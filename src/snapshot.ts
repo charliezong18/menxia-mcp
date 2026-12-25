@@ -31,6 +31,26 @@ export interface SnapshotOpts {
 export class NotAGitWorktree extends Error {}
 
 /**
+ * 只读路径上的 git **不运行仓库配置指向的程序**。这条路只读只报，没有任何理由替仓库跑东西；
+ * 命令行上的 `-c` 压过仓库自己的配置，所以写在这里就是定论。只有这一处 —— lint / 巡检 /
+ * 认工作树的每一次 git 都从下面的 `raw()` 走。三项各管一件事，没有多余的：
+ *   · `core.fsmonitor=false` —— `status` / `diff` 刷索引时会去跑它指向的程序；
+ *   · `core.hooksPath=/dev/null` —— `fetch` 更新引用、`status` 回写索引都会触发仓里的 hooks；
+ *   · `protocol.ext.allow=never` —— `fetch` 的远端若是 ext 传输，就是直接跑一条命令。
+ * 没有去动 `core.sshCommand` / 凭据助手：敕草仓正常 fetch 可能就靠它们认证，压掉会把好好的
+ * fetch 弄坏。**所以这三项只是第二道**；第一道是 `lint_folder` 只认敕草仓自己的工作树
+ * （`worktree.ts` 的 `reviewWorktree`）—— 别的目录根本不进来。
+ */
+const NO_REPO_PROGRAMS = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.ext.allow=never'];
+
+/**
+ * ref / base 是调用方给的，一律放在 `--end-of-options` 之后：git 只把它当修订名，
+ * 不当选项（哪怕它以 `-` 开头）。`lint_folder` 入口另有一道格式校验，这里是采集层自己的保证 ——
+ * 命令行渲染器（`lint-cli`）和巡检也走这里。
+ */
+const REV = '--end-of-options';
+
+/**
  * 跑 git。两个参数是**必须**的，别删：
  *
  * ① `-c core.quotePath=false`：git 默认把非 ASCII 路径转义成八进制加引号
@@ -44,7 +64,7 @@ export class NotAGitWorktree extends Error {}
  *    静默降级，不会有人发现。
  */
 function raw(cwd: string, args: string[]): string {
-  return execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
+  return execFileSync('git', ['-c', 'core.quotePath=false', ...NO_REPO_PROGRAMS, ...args], {
     cwd,
     encoding: 'utf8',
     // 可覆盖是为了能**真**测到 ENOBUFS 那条路径。
@@ -72,7 +92,7 @@ function classify(e: unknown): 'missing' | never {
 }
 
 /** 跑 git 拿**标量**（sha / 计数 / 路径清单），去掉尾部换行。取不到返回 null。 */
-function tryGit(cwd: string, args: string[]): string | null {
+export function tryGit(cwd: string, args: string[]): string | null {
   try {
     return raw(cwd, args).trimEnd();
   } catch (e) {
@@ -109,8 +129,9 @@ export function collect(opts: SnapshotOpts = {}): Snapshot {
   // fetch 失败不阻断（网络断了也该能跑），但要如实报出来 —— 老脚本 `|| true` 静默继续。
   const fetchFailed = opts.skipFetch === true ? false : tryGit(cwd, ['fetch', '-q', 'origin']) === null;
 
-  const baseSha = tryGit(cwd, ['merge-base', base, ref]);
-  const baseHead = tryGit(cwd, ['rev-parse', base]);
+  const baseSha = tryGit(cwd, ['merge-base', REV, base, ref]);
+  // `--verify` 不能省：不带它时 rev-parse 会把 `--end-of-options` 原样回显进输出。
+  const baseHead = tryGit(cwd, ['rev-parse', '--verify', '--quiet', REV, base]);
   let behind = 0;
   if (baseSha !== null && baseHead !== null && baseSha !== baseHead) {
     behind = Number(tryGit(cwd, ['rev-list', '--count', `${baseSha}..${baseHead}`]) ?? '0') || 0;
@@ -120,12 +141,12 @@ export function collect(opts: SnapshotOpts = {}): Snapshot {
   // 与老脚本一致（第一轮评审实测；我原来的注释写「不递归」是错的）。
   // 已知后果：子目录文档的图片引用仍按 `docs/assets/` 解析，而 GitHub 按相对路径解析，
   // 两边不一致。这是从老脚本继承的洞，改它属于扩大范围 —— 记在 BACKLOG，不在 Phase 2 内。
-  const diff = tryGit(cwd, ['diff', '--name-only', `${base}...${ref}`, '--', 'docs/*.md']) ?? '';
+  const diff = tryGit(cwd, ['diff', '--name-only', REV, `${base}...${ref}`, '--', 'docs/*.md']) ?? '';
   const changed = diff.split('\n').map((s) => s.trim()).filter(Boolean).sort();
 
   const files = new Map<string, string>();
   for (const f of changed) {
-    const content = tryFile(cwd, ['show', `${ref}:${f}`]);
+    const content = tryFile(cwd, ['show', REV, `${ref}:${f}`]);
     if (content !== null) files.set(f, content);
   }
 
@@ -134,7 +155,7 @@ export function collect(opts: SnapshotOpts = {}): Snapshot {
   for (const f of [...changed]) {
     const other = f.endsWith('.zh-CN.md') ? f.replace(/\.zh-CN\.md$/, '.md') : f.replace(/\.md$/, '.zh-CN.md');
     if (files.has(other)) continue;
-    const content = tryFile(cwd, ['show', `${ref}:${other}`]);
+    const content = tryFile(cwd, ['show', REV, `${ref}:${other}`]);
     if (content !== null) files.set(other, content);
   }
 
@@ -153,15 +174,15 @@ export function collect(opts: SnapshotOpts = {}): Snapshot {
   // 塌成同一个键 —— 那两个是不同的文件、不同的渲染 URL，塌在一起等于「引错了也算对」，
   // 正是规则 4 唯一要防的那件事。
   const tree = [
-    tryGit(cwd, ['ls-tree', '-r', '--name-only', ref, 'docs/']) ?? '',
-    tryGit(cwd, ['ls-tree', '-r', '--name-only', ref, 'assets/']) ?? '',
+    tryGit(cwd, ['ls-tree', '-r', '--name-only', REV, ref, 'docs/']) ?? '',
+    tryGit(cwd, ['ls-tree', '-r', '--name-only', REV, ref, 'assets/']) ?? '',
   ].join('\n');
   const assets = new Set(tree.split('\n').map((s) => s.trim()).filter(Boolean));
 
   // .payload：老脚本查 docs/.payload 和 .payload 两个位置。
   const payload = [
-    tryGit(cwd, ['show', `${ref}:docs/.payload`]),
-    tryGit(cwd, ['show', `${ref}:.payload`]),
+    tryGit(cwd, ['show', REV, `${ref}:docs/.payload`]),
+    tryGit(cwd, ['show', REV, `${ref}:.payload`]),
   ]
     .filter((s): s is string => s !== null)
     .flatMap((s) => s.split('\n'))
@@ -169,12 +190,12 @@ export function collect(opts: SnapshotOpts = {}): Snapshot {
     .filter(Boolean);
 
   // 单语读物登记表。与 .payload 同一个形状。
-  const monolingual = (tryGit(cwd, ['show', `${ref}:docs/.monolingual`]) ?? '')
+  const monolingual = (tryGit(cwd, ['show', REV, `${ref}:docs/.monolingual`]) ?? '')
     .split('\n')
     .map((x) => x.trim())
     .filter(Boolean);
 
-  const onMain = new Set(changed.filter((f) => tryGit(cwd, ['cat-file', '-e', `${base}:${f}`]) !== null));
+  const onMain = new Set(changed.filter((f) => tryGit(cwd, ['cat-file', '-e', REV, `${base}:${f}`]) !== null));
 
   return {
     files,
@@ -204,5 +225,5 @@ export function dirtyDocs(worktree?: string): string[] {
 
 /** 巡检用：敕草仓里所有 open 折的分支名，靠调用方给。 */
 export function branchExists(worktree: string, ref: string): boolean {
-  return tryGit(worktree, ['rev-parse', '--verify', '--quiet', ref]) !== null;
+  return tryGit(worktree, ['rev-parse', '--verify', '--quiet', REV, ref]) !== null;
 }
