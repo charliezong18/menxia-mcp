@@ -1,10 +1,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { assetTarget, factsTarget, stageFolder } from '../src/worktree.js';
 import { collect } from '../src/snapshot.js';
 import { handleTool } from '../src/tools.js';
@@ -21,7 +21,10 @@ import { isFailure } from '../src/errors.js';
 // 临时 worktree 就开在那里面，调用结束后那个目录必须还是原样。
 
 const REAL_TMP = tmpdir();
-const SAVED = { TMPDIR: process.env.TMPDIR, ZHUPI_REVIEW_PATH: process.env.ZHUPI_REVIEW_PATH, ZHUPI_LOCK_PATH: process.env.ZHUPI_LOCK_PATH };
+const SAVED = {
+  TMPDIR: process.env.TMPDIR, ZHUPI_REVIEW_PATH: process.env.ZHUPI_REVIEW_PATH, ZHUPI_LOCK_PATH: process.env.ZHUPI_LOCK_PATH,
+  PATH: process.env.PATH,
+};
 
 const git = (cwd: string, args: string[]): string =>
   execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
@@ -78,7 +81,16 @@ function fixture(): Fx {
 }
 
 const noLint = async (): Promise<void> => {};
-const refs = (dir: string): string => git(dir, ['for-each-ref', '--format=%(refname) %(objectname)']);
+/**
+ * 一个仓的全部引用（名字 + 指向）。只略过一种：`refs/remotes/<远端>/HEAD` 这条**符号引用** ——
+ * 新版 git 在 fetch 时会顺手记下远端的默认分支；它不是分支，也不是推送，不算「发生了什么」。
+ * 别的引用（包括别处的符号引用、同名的普通引用）一条都不略。
+ */
+const refs = (dir: string): string =>
+  git(dir, ['for-each-ref', '--format=%(refname) %(objectname) %(symref)'])
+    .split('\n')
+    .filter((l) => !/^refs\/remotes\/[^/ ]+\/HEAD \S+ \S/.test(l))
+    .join('\n');
 
 /** 被拒之后：远端零变化、本地无残留分支、无残留 worktree、专用临时目录原样。 */
 function expectNothingHappened(fx: Fx, before: { origin: string; local: string }, tmpEntries: string[] = []): void {
@@ -263,6 +275,49 @@ describe('open_folder 放文件：只落在临时 worktree 里', () => {
     }
   }, 60_000);
 
+  it('单语登记表的落点同样不许经过符号链接：登记只写在临时 worktree 里', async () => {
+    const fx = fixture();
+    const elsewhere = join(fx.scratch, 'elsewhere');
+    mkdirSync(elsewhere);
+    const outside = join(elsewhere, 'list.txt');
+    writeFileSync(outside, '原样\n');
+    symlinkSync(outside, join(fx.repo, 'docs', '.monolingual'));
+    git(fx.repo, ['add', '-A']);
+    git(fx.repo, ['commit', '-q', '-m', 'link']);
+    git(fx.repo, ['push', '-q', 'origin', 'main']);
+    const before = { origin: refs(fx.origin), local: refs(fx.repo) };
+    const e = await stageFolder(
+      { docs: [join(fx.src, 'n.md')], monolingual: true, branch: 'c8', message: 'm' },
+      noLint, fx.opts,
+    ).catch((x: unknown) => x);
+    expect(isFailure(e)).toBe(true);
+    expect(String((e as Error).message)).toContain('符号链接');
+    expect(readFileSync(outside, 'utf8')).toBe('原样\n');
+    expectNothingHappened(fx, before);
+  }, 30_000);
+
+  it('落点先验完，再拿锁、再动 git：锁正被占着、检出目录不是 git 仓时，回来的仍是落点那条拒收', async () => {
+    const fx = fixture();
+    mkdirSync(join(fx.src, 'assets'), { recursive: true });
+    const bad = { docs: fx.docs, assets: [`${fx.src}/assets/../n.md`], branch: 'c9', message: 'm' };
+    const good = { docs: fx.docs, branch: 'c9', message: 'm' };
+    const before = { origin: refs(fx.origin), local: refs(fx.repo) };
+    // ① 锁被一个活着的进程占着：落点不合规的不用等锁就该被拒，锁原样不动
+    const held = JSON.stringify({ pid: process.pid, at: Date.now() });
+    writeFileSync(fx.opts.lockPath, held);
+    await expect(stageFolder(bad, noLint, { ...fx.opts, timeoutMs: 300 })).rejects.toThrow(/docs\/assets/);
+    expect(readFileSync(fx.opts.lockPath, 'utf8')).toBe(held);
+    // 对照：同一把锁下，落点合规的一折等到的是「锁被占着」—— 上面那条确实没走到拿锁
+    await expect(stageFolder(good, noLint, { ...fx.opts, timeoutMs: 300 })).rejects.toThrow(/还没拿到敕草仓的锁/);
+    expect(readFileSync(fx.opts.lockPath, 'utf8')).toBe(held);
+    rmSync(fx.opts.lockPath);
+    // ② 检出目录不是 git 仓：落点不合规的仍旧先被落点规则拒
+    await expect(stageFolder(bad, noLint, { ...fx.opts, reviewPath: fx.src })).rejects.toThrow(/docs\/assets/);
+    // 对照：落点合规的一折这时报的才是检出目录的问题
+    await expect(stageFolder(good, noLint, { ...fx.opts, reviewPath: fx.src })).rejects.toThrow(/不是 git 工作树/);
+    expectNothingHappened(fx, before);
+  }, 30_000);
+
   it('对照：正常的附件（…/assets/chart.png、…/assets/sub/x.png）和事实档（…/knowledge/p/FACTS.md）照常呈上去', async () => {
     const fx = fixture();
     mkdirSync(join(fx.src, 'assets', 'sub'), { recursive: true });
@@ -368,6 +423,24 @@ describe('lint_folder：ref / base 只当修订名', () => {
     // 对照：正常 ref 采得到本折的文档
     expect(collect({ worktree: fx.repo, skipFetch: true }).changed).toEqual(['docs/a.md', 'docs/a.zh-CN.md']);
   }, 30_000);
+
+  it('git 太旧、不认选项终止符时，说清楚是 git 版本的问题，不报成体例问题', async () => {
+    const fx = lintFixture();
+    // 一个不认选项终止符的 git 替身：别的参数原样交给真 git
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const bin = join(fx.scratch, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'git'),
+      '#!/bin/sh\nfor a in "$@"; do\n' +
+        '  if [ "$a" = "--end-of-options" ]; then echo "error: unknown option \\`end-of-options\'" >&2; exit 129; fi\n' +
+        `done\nexec "${realGit}" "$@"\n`,
+    );
+    chmodSync(join(bin, 'git'), 0o755);
+    process.env.PATH = `${bin}:${process.env.PATH ?? ''}`;
+    await expect(lintTool({ worktree: fx.repo })).rejects.toThrow(/git 版本过旧（需要 2\.24 以上）/);
+    expect(() => collect({ worktree: fx.repo, skipFetch: true })).toThrow(/git 版本过旧/);
+  }, 30_000);
 });
 
 describe('lint_folder：只在敕草仓的工作树里跑 git', () => {
@@ -426,6 +499,81 @@ describe('lint_folder：只在敕草仓的工作树里跑 git', () => {
     const alias = join(fx.scratch, 'alias');
     symlinkSync(fx.repo, alias);
     expect((await lintTool({ worktree: alias })).ok).toBe(true);
+  }, 30_000);
+
+  /** 敕草仓名下一棵真的工作树（`git worktree add` 出来的），外加它登记时的真实路径。 */
+  function linkedWorktree(fx: Fx): { dir: string; listedAs: string } {
+    const dir = join(fx.scratch, 'linked');
+    git(fx.repo, ['worktree', 'add', '-q', '--detach', dir, 'folder']);
+    return { dir, listedAs: `worktree ${realpathSync(dir)}` };
+  }
+
+  /** 另一个仓（不是敕草仓）：配了自己的远端和 fsmonitor。git 在它里面 fetch 过，就会留下 FETCH_HEAD。 */
+  function otherRepo(fx: Fx, dir: string, program: string): { fetched: () => boolean } {
+    execFileSync('git', ['init', '-q', '-b', 'main', dir]);
+    git(dir, ['remote', 'add', 'origin', fx.origin]);
+    git(dir, ['config', 'core.fsmonitor', program]);
+    return { fetched: () => existsSync(join(dir, '.git', 'FETCH_HEAD')) };
+  }
+
+  it('worktree 只认敕草仓自己的工作树：登记过但已换成别的仓的目录不算', async () => {
+    const fx = lintFixture();
+    const p = probe(fx);
+    const linked = linkedWorktree(fx);
+    expect((await lintTool({ worktree: linked.dir })).ok).toBe(true);
+    // 目录没了（登记还在），同一个路径上后来是另一个仓
+    rmSync(linked.dir, { recursive: true, force: true });
+    const other = otherRepo(fx, linked.dir, p.program);
+    expect(git(fx.repo, ['worktree', 'list', '--porcelain'])).toContain(linked.listedAs);
+    await expect(lintTool({ worktree: linked.dir })).rejects.toThrow(/敕草仓/);
+    // 拒了，而且没有在那个目录里跑 git：它的远端没被 fetch，它配置的程序也没运行
+    expect(other.fetched()).toBe(false);
+    expect(p.ran()).toBe(false);
+  }, 30_000);
+
+  it('worktree 只认敕草仓自己的工作树：.git 指针不指回敕草仓 git 目录的不算', async () => {
+    const fx = lintFixture();
+    const p = probe(fx);
+    const linked = linkedWorktree(fx);
+    expect((await lintTool({ worktree: linked.dir })).ok).toBe(true);
+    // 同一个目录、登记也还在，但它的 .git 指针现在指着另一个仓的 git 目录
+    const pointer = join(linked.dir, '.git');
+    const genuine = readFileSync(pointer, 'utf8');
+    const elsewhere = join(fx.scratch, 'elsewhere');
+    const other = otherRepo(fx, elsewhere, p.program);
+    writeFileSync(pointer, `gitdir: ${join(elsewhere, '.git')}\n`);
+    expect(git(fx.repo, ['worktree', 'list', '--porcelain'])).toContain(linked.listedAs);
+    await expect(lintTool({ worktree: linked.dir })).rejects.toThrow(/敕草仓/);
+    expect(other.fetched()).toBe(false);
+    expect(p.ran()).toBe(false);
+    // .git 得是普通文件：换成符号链接的不算，哪怕链接那头写的还是原来那句指针
+    rmSync(pointer);
+    writeFileSync(join(fx.scratch, 'pointer'), genuine);
+    symlinkSync(join(fx.scratch, 'pointer'), pointer);
+    await expect(lintTool({ worktree: linked.dir })).rejects.toThrow(/敕草仓/);
+    // 对照：原样放回去，照常可查
+    rmSync(pointer);
+    writeFileSync(pointer, genuine);
+    expect((await lintTool({ worktree: linked.dir })).ok).toBe(true);
+  }, 30_000);
+
+  it('对照：工作树的 .git 指针写成相对路径也认', async () => {
+    const fx = lintFixture();
+    const linked = linkedWorktree(fx);
+    const pointer = join(linked.dir, '.git');
+    const admin = readFileSync(pointer, 'utf8').trim().slice('gitdir: '.length);
+    writeFileSync(pointer, `gitdir: ${relative(realpathSync(dirname(pointer)), admin)}\n`);
+    const r = await lintTool({ worktree: linked.dir });
+    expect(r.ok).toBe(true);
+    expect(r.findings.filter((f) => f.severity === 'hard')).toEqual([]);
+  }, 30_000);
+
+  it('对照：配置的检出目录本身是一棵名下工作树时，主检出目录照常可查', async () => {
+    const fx = lintFixture();
+    const linked = linkedWorktree(fx);
+    process.env.ZHUPI_REVIEW_PATH = linked.dir;
+    expect((await lintTool({ worktree: linked.dir })).ok).toBe(true);
+    expect((await lintTool({ worktree: fx.repo })).ok).toBe(true);
   }, 30_000);
 
   it('敕草仓的检出目录没配对 —— 说清楚是配置的问题', async () => {
