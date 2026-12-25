@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { handleTool, parseIds } from '../src/tools.js';
+import { handleTool, parseIds, TOOLS } from '../src/tools.js';
 
 // handleTool 那层原本零覆盖，而第一轮评审四条高危全在这层：
 // seed 静默胜出 ids、字符串 id 静默 no-op、alreadyHandled 对没记进去的 id 说谎、
@@ -216,5 +216,77 @@ describe('mark_handled 的行为（离线，注入取数口）', () => {
       await expect(T(bad), JSON.stringify(bad)).rejects.toThrow();
     }
     expect(calls).toBe(0);
+  });
+});
+
+describe('read_comments：主人写的整段话读得全（工具层）', () => {
+  const LONG = '长'.repeat(3000);
+  const item = (id: number, extra: Record<string, unknown> = {}) => ({
+    id, body: '可', author: 'o', createdAt: '2026-12-25T02:00:00Z', updatedAt: '2026-12-25T02:00:00Z',
+    fromDesk: false, answered: 'pending', ...extra,
+  });
+  const folder = (number: number, conversation: unknown[]) => ({
+    ok: true, number, title: `折 ${number}`, headRefName: `b${number}`, updatedAt: '2026-12-25T02:00:00Z',
+    headSha: 'sha', inline: [], conversation, counts: { needsReply: 0, unclear: 0 }, attention: [],
+  });
+  const CUT = item(11, { answered: 'handled', body: `${LONG.slice(0, 600)}…`, bodyTruncated: true, bodyLength: LONG.length });
+  /** 注入取数口：记下收到的选项，回一份现成的折。 */
+  const reader = (folders: unknown[]) => {
+    const seen: unknown[] = [];
+    const deps = {
+      entries: async () => [] as never,
+      readFolder: async (_pr: number, _ref: unknown, _store: unknown, opts: unknown) => { seen.push(opts); return folders[0] as never; },
+      readAll: async (_state: string, _ref: unknown, opts: unknown) => { seen.push(opts); return folders as never; },
+    };
+    return { seen, call: (args: Record<string, unknown>) => handleTool('read_comments', args, deps) as Promise<any> };
+  };
+
+  it('描述里讲清：bodyTruncated 是什么意思、哪些判一定是全文、怎么拿全文', () => {
+    const tool = TOOLS.find((t) => t.name === 'read_comments')!;
+    expect(tool.description).toMatch(/bodyTruncated/);
+    expect(tool.description).toMatch(/bodyLength/);
+    expect(tool.description).toMatch(/full: true/);
+    expect((tool.inputSchema.properties as Record<string, { type?: string }>).full?.type).toBe('boolean');
+  });
+
+  it('full 只认布尔，别的写法在取数之前就拒', async () => {
+    const r = reader([folder(7, [])]);
+    for (const bad of ['true', 1, 0, null, [true], {}]) {
+      await expect(r.call({ pr: 7, full: bad }), JSON.stringify(bad)).rejects.toThrow(/full 得是布尔/);
+    }
+    expect(r.seen).toEqual([]);
+  });
+
+  it('full: true 原样传到取数那层（单折和扫全部都传）；不给就是不要全文', async () => {
+    const r = reader([folder(7, [])]);
+    await r.call({ pr: 7, full: true });
+    await r.call({ full: true });
+    await r.call({ pr: 7 });
+    await r.call({});
+    await r.call({ pr: 7, full: false });
+    expect(r.seen).toEqual([{ full: true }, { full: true }, { full: false }, { full: false }, { full: false }]);
+  });
+
+  it('输出里只要有截过的判，就附一句说明：哪几折、怎么拿全文', async () => {
+    const r = reader([folder(7, [CUT, item(12)]), folder(8, [item(21)]), folder(9, [item(31), { ...CUT, id: 32 }])]);
+    const out = await r.call({});
+    expect(out.bodyTruncatedNote).toMatch(/#7/);
+    expect(out.bodyTruncatedNote).toMatch(/#9/);
+    expect(out.bodyTruncatedNote).not.toMatch(/#8/);
+    expect(out.bodyTruncatedNote).toMatch(/full: true/);
+    expect(out.bodyTruncatedNote).toMatch(/各读一次/);
+  });
+
+  it('只读一折（传 pr）时同样附那句说明', async () => {
+    const out = await reader([folder(7, [CUT, item(12)])]).call({ pr: 7 });
+    expect(out.bodyTruncatedNote).toMatch(/#7/);
+    expect(out.bodyTruncatedNote).toMatch(/read_comments\(\{ pr: 7, full: true \}\)/);
+    expect(out.bodyTruncatedNote).not.toMatch(/各读一次/);
+  });
+
+  it('没有截过的判 → 不附那句说明（别让人以为还有没读到的）', async () => {
+    const out = await reader([folder(7, [item(12), item(13, { body: LONG })])]).call({ pr: 7 });
+    expect(out.bodyTruncatedNote).toBeUndefined();
+    expect(out.folders[0].conversation[1].body).toBe(LONG);
   });
 });
