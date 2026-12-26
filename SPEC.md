@@ -404,6 +404,8 @@ These three items **don't matter anymore** — round three of reading menxia sou
 
    When the parentheses on a line do not balance, the old reading is used. On the real corpus (every document on the folder repo's main) the findings are identical before and after.
 
+   The opposite direction is registered here too (not checked before, checked now; each is reported only when the image under `assets/` is not in the repo): a target preceded by a space, a tab or a line break (`]( assets/x.png)`); the letters of `assets` written percent-encoded; a target with a `<` or `>` inside it; `<img src=" assets/x.png">` with a leading space inside the quotes. By GitHub's reading most of these do reference that image, so a missing file is a broken image. One known overshoot: `]( assets/x.png (title))` (a leading space together with a title in parentheses) is reported even when the image is in the repo; removing the leading space clears it.
+
 **A sixth item added 2026-12 (Rule 4 gains a warning tier: relative image references written any other way):**
 
 6. Rule 4 exists so that "every image the document shows ships with it", yet its hard tier only sees references that start with `assets/` (with `./` or `../` prefixes). Forms such as `![](chart.png)`, `![](./img/x.png)` and `<img src="images/x.png">` were not checked at all, so a folder could go up without its image. They are now resolved against the document's own directory in the same way:
