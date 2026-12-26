@@ -390,6 +390,19 @@ These three items **don't matter anymore** — round three of reading menxia sou
 
    Known residue (recorded here rather than left silent): `normalizePath` handles `..` with `out.pop()`, which truncates silently when it escapes above the repo root, so `../../assets/x.png` and `../assets/x.png` resolve to the same place. Catching that needs underflow detection in `normalizePath`, which is scope creep; deferred.
 
+**A fifth item added 2026-12 (Rules 2 / 4: reference targets are delimited the way GitHub reads them):**
+
+5. **Valid reference forms are not flagged.** The target of a link or image no longer ends "at the first `)`":
+
+   | Form | Old | New |
+   |---|---|---|
+   | File name with balanced parentheses: `assets/shot(1).png`, or `\(` `\)` escapes | Cut to `assets/shot(1` → false broken image (hard) | The whole file name |
+   | Angle-bracket target containing parentheses or spaces: `<assets/shot (1).png>` | Same | The whole file name |
+   | `<img src="assets/site plan.png">` (quoted, file name with a space) | Cut at the space → false broken image | Read up to the matching quote |
+   | Sibling file name in the cross-link header written percent-encoded, in angle brackets, or with balanced parentheses | Byte comparison fails → hard | Compared after normalising; if it reaches the sibling it is not a hard error (a form that differs from the house style still only warns) |
+
+   When the parentheses on a line do not balance, the old reading is used. On the real corpus (every document on the folder repo's main) the findings are identical before and after.
+
 **Rule 5 empirical data** (all 27 bilingual pairs): False positive rate **0/27**, but discriminative power is also near 0 —
 The median requires 40% missing translation to alarm, 6 pieces missing 95% don't even report, and structurally it cannot see monolingual documents (25 out of 29 monolingual slugs are "Chinese lying in the English slot"). The threshold doesn't need to change (0 false positives, running as a warn has no cost), but **don't document it as "insurance for language direction"** — currently it can only catch "the entire piece wasn't translated a single word".
 

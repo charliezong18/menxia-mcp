@@ -60,11 +60,54 @@ const ZH_HEAD = (slug: string) => `[English](${slug}.md) · **中文**`;
  * （menxia 的 `link.js` 解析相对链接时也会吃掉 `./`。）
  */
 function linksToSibling(firstLine: string, sibling: string): boolean {
-  for (const m of firstLine.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
-    const target = (m[1] ?? '').trim().replace(/^\.\//, '').replace(/\s+["'].*$/, '');
-    if (target === sibling) return true;
+  // 目标按 GitHub 认的写法取（`linkTargets`）再收拾（`cleanRef`）：百分号转义、尖括号包着的目标、
+  // 文件名里成对的圆括号，在 GitHub 上都点得到对面，所以都算「点得到」。
+  for (const raw of linkTargets(firstLine)) {
+    if (cleanRef(raw).replace(/^\.\//, '') === sibling) return true;
   }
   return false;
+}
+
+/**
+ * 一段文字里每个 `](目标)` 的目标原文（链接和图片是同一个语法；title 还在里面，交给 `cleanRef` 剥）。
+ *
+ * 按 CommonMark 认目标的边界，不是「到第一个 `)` 为止」：
+ *   · `<…>` 包起来的整段是目标（文件名带空格、带括号时的正规写法）；
+ *   · 不包的，目标里的圆括号要成对 —— `shot(1).png` 是一个完整的文件名；`\(` `\)` 是字面括号。
+ * 同一行里括号配不上对时，退回「到第一个 `)` 为止」（原来的认法，可以跨行）。
+ * 目标里允许空格：文件名带空格的图要能认出来（见 `assetRefs` 里的说明）。
+ */
+function linkTargets(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/\]\(/g)) {
+    let i = (m.index ?? 0) + 2;
+    while (text[i] === ' ' || text[i] === '\t') i += 1;
+    if (text[i] === '<') {
+      const close = text.indexOf('>', i + 1);
+      const eol = text.indexOf('\n', i + 1);
+      if (close > 0 && (eol < 0 || close < eol)) {
+        out.push(text.slice(i, close + 1));
+        continue;
+      }
+    }
+    let end = -1;
+    let depth = 0;
+    for (let k = i; k < text.length && text[k] !== '\n'; k += 1) {
+      const c = text[k];
+      if (c === '\\' && (text[k + 1] === '(' || text[k + 1] === ')')) k += 1;
+      else if (c === '(') depth += 1;
+      else if (c === ')') {
+        if (depth === 0) {
+          end = k;
+          break;
+        }
+        depth -= 1;
+      }
+    }
+    if (end < 0) end = text.indexOf(')', i);
+    if (end > i) out.push(text.slice(i, end));
+  }
+  return out;
 }
 
 /** 待发正文的中文版必须有的横幅。 */
@@ -140,7 +183,12 @@ export function assetRefs(md: string): string[] {
   // 代价是要自己剥掉 title（`![x](assets/a.png "说明")`）和锚点。
   // `<…>` 包起来的目标（CommonMark 允许，文件名带空格时的正规写法）也要认 ——
   // 上一版要求 `](` 后面紧跟 assets/，`![x](<assets/a b.png>)` 整条不被提取，断图漏报（HARDENING L4）。
-  for (const m of prose.matchAll(/\]\(<?((?:\.{1,2}\/)*assets\/[^)>]+)>?[^)]*\)/g)) out.add(cleanRef(m[1]!));
+  // 目标的边界按 `linkTargets` 认：文件名里成对的圆括号、`<…>` 里的括号和空格都是文件名的一部分，
+  // 不在第一个 `)` 处截断 —— 截断了，一张真在仓里的图会被报成断图。
+  for (const raw of linkTargets(prose)) {
+    const r = cleanRef(raw);
+    if (ASSET_REF.test(r)) out.add(r);
+  }
   // 引用式链接定义：`[p]: assets/a.png`
   // 取到**行尾**再收拾，不用 `\S+` —— 那正是上一条刚修掉的空格文件名 bug，
   // 我在新加的这个分支里又种了一遍（第二轮评审抓到）。
@@ -149,7 +197,12 @@ export function assetRefs(md: string): string[] {
     if (ASSET_REF.test(r)) out.add(r);
   }
   // HTML <img src>（**刻意改进**：老脚本只认 markdown 语法，SPEC §5.2 记为改进 #4）
-  for (const m of prose.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']?((?:\.{1,2}\/)*assets\/[^"'\s>]+)/gi)) out.add(cleanRef(m[1]!));
+  // 带引号的 src 取到配对的引号为止（文件名可以带空格）；不带引号的取到空白或 `>`。
+  // 认的是 `src` 这一个属性（前面得是空白），`data-src` 之类的不算。
+  for (const m of prose.matchAll(/<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"'\s>]+))/gi)) {
+    const r = cleanRef(m[1] ?? m[2] ?? m[3] ?? '');
+    if (ASSET_REF.test(r)) out.add(r);
+  }
   return [...out];
 }
 
@@ -164,6 +217,8 @@ function cleanRef(ref: string): string {
   // 老脚本放行、新版判硬伤，而这个行为改变没登记进刻意改进表（第二轮评审）。
   // markdown 里给图片路径加锚点本来就没意义，不值得为它误伤真文件名。
   let r = ref.trim().replace(/^<|>$/g, '').replace(/\s+["'].*$/, '').trim();
+  // `\(` `\)` 是 markdown 里写字面括号的办法，文件名里没有那个反斜杠。
+  r = r.replace(/\\([()])/g, '$1');
   // `?raw=true` 之类的查询串不是文件名的一部分（GitHub 上常见的写法），剥掉再比（HARDENING L4）。
   r = r.replace(/\?[^/]*$/, '');
   try {

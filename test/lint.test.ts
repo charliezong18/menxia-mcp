@@ -85,6 +85,34 @@ describe('规则 2 · 互链头「点得到对面」（第三轮评审后按 men
     const files = new Map([['docs/sub/a.md', EN('a')], ['docs/sub/a.zh-CN.md', ZH('a')]]);
     expect(rules(snap({ files }))).not.toContain(2);
   });
+
+  // 互链头里指向对面的链接，凡是 GitHub 上点得到的写法都算「点得到」，不判硬伤：
+  // 百分号转义、尖括号包起来的目标、文件名里带成对圆括号。写法与体例不同照旧只警告。
+  const noHard2 = (slug: string, enHead: string, zhHead: string): void => {
+    const files = new Map([
+      [`docs/${slug}.md`, `${enHead}\n\nAll prose here is English.`],
+      [`docs/${slug}.zh-CN.md`, `${zhHead}\n\n这里全是中文正文，占比足够高。`],
+    ]);
+    const f = lint(snap({ files })).filter((x) => x.rule === 2);
+    expect(f.filter((x) => x.severity === 'hard')).toEqual([]);
+  };
+
+  it('对面的文件名写成百分号转义 → 点得到，不是硬伤', () => {
+    noHard2('官制', '**English** · [中文](%E5%AE%98%E5%88%B6.zh-CN.md)', '[English](%E5%AE%98%E5%88%B6.md) · **中文**');
+  });
+
+  it('对面的文件名用尖括号包着（文件名带空格的正规写法）→ 点得到，不是硬伤', () => {
+    noHard2('my doc', '**English** · [中文](<my doc.zh-CN.md>)', '[English](<my doc.md>) · **中文**');
+  });
+
+  it('对面的文件名带成对圆括号 → 点得到，不是硬伤', () => {
+    noHard2('plan(2)', '**English** · [中文](plan(2).zh-CN.md)', '[English](plan(2).md) · **中文**');
+  });
+
+  it('对照：转义之后指的仍不是对面那个文件 → 照旧硬伤', () => {
+    const files = new Map([['docs/a.md', '**English** · [中文](%62.zh-CN.md)'], ['docs/a.zh-CN.md', ZH('a')]]);
+    expect(lint(snap({ files })).some((x) => x.rule === 2 && x.severity === 'hard')).toBe(true);
+  });
 });
 
 describe('规则 3 · .payload 例外 + 勿复制横幅', () => {
@@ -194,6 +222,47 @@ describe('规则 4 · 断图', () => {
       ['docs/a.zh-CN.md', `${ZH('a')}\n\n![x](assets/g.png)`],
     ]);
     expect(lint(snap({ files })).filter((f) => f.rule === 4)).toHaveLength(1);
+  });
+
+  // 图真在仓里、引用写法也合法，就不能报断图。下面每种写法一条。
+  const with4 = (ref: string, assets: string[]): number[] => {
+    const files = new Map([['docs/a.md', `${EN('a')}\n\n${ref}`], ['docs/a.zh-CN.md', ZH('a')]]);
+    return rules(snap({ files, assets: new Set(assets) }));
+  };
+
+  it('文件名带成对圆括号、图在 → 过', () => {
+    expect(with4('![s](assets/shot(1).png)', ['docs/assets/shot(1).png'])).not.toContain(4);
+  });
+
+  it('文件名带圆括号且空格写成 %20、图在 → 过', () => {
+    expect(with4('![s](assets/shot%20(1).png)', ['docs/assets/shot (1).png'])).not.toContain(4);
+  });
+
+  it('圆括号写成反斜杠转义、图在 → 过', () => {
+    expect(with4('![s](assets/shot\\(1\\).png)', ['docs/assets/shot(1).png'])).not.toContain(4);
+  });
+
+  it('尖括号包着的目标里带圆括号和空格、图在 → 过', () => {
+    expect(with4('![s](<assets/shot (1).png>)', ['docs/assets/shot (1).png'])).not.toContain(4);
+  });
+
+  it('带圆括号的文件名后面跟 title、图在 → 过', () => {
+    expect(with4('![s](assets/shot(1).png "第一版")', ['docs/assets/shot(1).png'])).not.toContain(4);
+  });
+
+  it('<img src> 带引号的文件名里有空格、图在 → 过', () => {
+    expect(with4('<img src="assets/site plan.png" width="600">', ['docs/assets/site plan.png'])).not.toContain(4);
+  });
+
+  it('对照：带圆括号的文件名、图不在 → 照旧硬伤，报的是完整文件名', () => {
+    const files = new Map([['docs/a.md', `${EN('a')}\n\n![s](assets/shot(1).png)`], ['docs/a.zh-CN.md', ZH('a')]]);
+    expect(lint(snap({ files }))).toContainEqual(
+      { rule: 4, severity: 'hard', subject: 'assets/shot(1).png', message: '断图：assets/shot(1).png' },
+    );
+  });
+
+  it('对照：同一行两张图各认各的，不串成一个目标', () => {
+    expect(assetRefs('![a](assets/a.png) 和 ![b](assets/b(2).png)（见上）').sort()).toEqual(['assets/a.png', 'assets/b(2).png']);
   });
 });
 
