@@ -192,6 +192,12 @@ export function hasProse(md: string): boolean {
  */
 const ASSET_REF = /^(?:\.{1,2}\/)*assets\//;
 
+// `assets/` 后面什么都没有的目标，指的是 assets 目录本身，不是哪张图：不取（一直是这样）。
+// 看的是目标的原文、收拾之前：`(assets/ )` 这样后面还跟着空格的，照旧取。
+// 链接目标和 `<img>` 的 src 各按各原来的认法：`assets/` 后面紧跟着的得是一个算进文件名的字符。
+const LINK_DIR_ONLY = /^\s*<?\s*(?:\.{1,2}\/)*assets\/(?:[)>]|$)/;
+const SRC_DIR_ONLY = /^\s*(?:\.{1,2}\/)*assets\/(?:["'\s>]|$)/;
+
 /** 正文里引用的 assets 路径。**必须先剥代码跨度**（规则 4 的病历见 strip.ts）。 */
 export function assetRefs(md: string): string[] {
   const prose = stripCode(md);
@@ -204,6 +210,7 @@ export function assetRefs(md: string): string[] {
   // 目标的边界按 `linkTargets` 认：文件名里成对的圆括号、`<…>` 里的括号和空格都是文件名的一部分，
   // 不在第一个 `)` 处截断 —— 截断了，一张真在仓里的图会被报成断图。
   for (const raw of linkTargets(prose)) {
+    if (LINK_DIR_ONLY.test(raw)) continue;
     const r = cleanRef(raw);
     if (ASSET_REF.test(r)) out.add(r);
   }
@@ -216,6 +223,7 @@ export function assetRefs(md: string): string[] {
   }
   // HTML <img src>（**刻意改进**：老脚本只认 markdown 语法，SPEC §5.2 记为改进 #4）
   for (const src of imgSrcs(prose)) {
+    if (SRC_DIR_ONLY.test(src)) continue;
     const r = cleanRef(src);
     if (ASSET_REF.test(r)) out.add(r);
   }

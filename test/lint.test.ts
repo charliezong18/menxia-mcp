@@ -335,6 +335,41 @@ describe('规则 4 · 断图', () => {
   it('对照：同一行两张图各认各的，不串成一个目标', () => {
     expect(assetRefs('![a](assets/a.png) 和 ![b](assets/b(2).png)（见上）').sort()).toEqual(['assets/a.png', 'assets/b(2).png']);
   });
+
+  // 指到 assets 目录本身的链接（`assets/` 后面什么都没有）不是在引用哪张图，规则 4 不查、不报。
+  const all4 = (ref: string) => {
+    const files = new Map([['docs/a.md', `${EN('a')}\n\n${ref}`], ['docs/a.zh-CN.md', ZH('a')]]);
+    return lint(snap({ files })).filter((x) => x.rule === 4);
+  };
+
+  it('链接指到 assets 目录本身 `[assets/](assets/)` → 不是图片引用，规则 4 不报', () => {
+    expect(all4('全部截图在 [assets/](assets/) 里')).toEqual([]);
+  });
+
+  it('链接指到 assets 目录本身，带 `./` 前缀 `(./assets/)` → 规则 4 不报', () => {
+    expect(all4('[figs](./assets/)')).toEqual([]);
+  });
+
+  it('链接指到 assets 目录本身，带 `../` 前缀 `(../assets/)` → 规则 4 不报', () => {
+    expect(all4('[figs](../assets/)')).toEqual([]);
+  });
+
+  it('链接指到 assets 目录本身，尖括号包着 `(<assets/>)` → 规则 4 不报', () => {
+    expect(all4('[figs](<assets/>)')).toEqual([]);
+  });
+
+  it('<img> 的 src 只写到 assets 目录（`assets/` 后面什么都没有）→ 规则 4 不报', () => {
+    expect(all4('<img src="assets/">')).toEqual([]);
+    expect(all4('<img src=./assets/>')).toEqual([]);
+  });
+
+  it('对照：`assets/` 后面跟着空格 `(assets/ )` → 照旧硬伤（和以前一样）', () => {
+    expect(all4('[figs](assets/ )')).toEqual([{ rule: 4, severity: 'hard', subject: 'assets', message: '断图：assets' }]);
+  });
+
+  it('对照：`assets/` 后面有文件名、图不在 → 照旧硬伤', () => {
+    expect(all4('[figs](assets/gone.png) <img src="assets/gone2.png">').map((x) => x.subject)).toEqual(['assets/gone.png', 'assets/gone2.png']);
+  });
 });
 
 // 规则 4 的本意是「文档里显示的每张图都得跟着进仓」。`assets/` 打头的引用照旧是硬伤（上面那组）；
