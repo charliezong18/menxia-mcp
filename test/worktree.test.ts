@@ -686,6 +686,50 @@ describe('本地有分支、远端没有：来路分开认，说的话和给的�
       rmSync(scratch, { recursive: true, force: true });
     }
   }, 30_000);
+
+  // 提示里的命令是给人原样粘去跑的：分支名同路径一样，带 shell 另作解释的字符时要加引号。
+  it('打印出来的命令照着粘贴就能用：分支名带 & —— 停在中途、临时 worktree 还占着', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    const left = mkdtempSync(join(tmpdir(), 'zhupi-wt-'));
+    scratches.push(left);
+    git(repo, ['worktree', 'add', left, '-b', 'q&a', 'origin/main']);
+    try {
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'q&a', message: 'v1' }, noLint, opts)
+        .catch((x: unknown) => x);
+      const cmd = /清掉再来：(.*)$/m.exec(String((e as Error).message))?.[1];
+      expect(cmd, `提示里没有清理命令：${String((e as Error).message)}`).toBeTruthy();
+      execFileSync('sh', ['-c', cmd!], { cwd: src, stdio: ['ignore', 'pipe', 'pipe'] });
+      expect(heads(repo)).not.toContain('q&a');
+
+      const out = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'q&a', message: 'v1' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'q&a'])).toBe(out.headSha);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('打印出来的命令照着粘贴就能用：分支名带 & —— 不是这个工具推上去过的本地分支', async () => {
+    const { repo, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    git(repo, ['branch', 'q&a', 'origin/main']);
+    try {
+      const e = await stageFolder(
+        { docs: [join(src, 'plan.md')], branch: 'q&a', message: 'v1' },
+        noLint,
+        { reviewPath: repo, lockPath: join(src, 'l.lock') },
+      ).catch((x: unknown) => x);
+      const cmd = /清掉再来：(.*)$/m.exec(String((e as Error).message))?.[1];
+      expect(cmd, `提示里没有清理命令：${String((e as Error).message)}`).toBeTruthy();
+      execFileSync('sh', ['-c', cmd!], { cwd: src, stdio: ['ignore', 'pipe', 'pipe'] });
+      expect(heads(repo)).not.toContain('q&a');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe('两条只能靠接缝证的防御（变异战役里原样存活过）', () => {

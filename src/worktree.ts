@@ -273,7 +273,7 @@ const pushedBefore = (repo: string, branch: string): boolean =>
   tryGit(repo, ['config', '--get', `branch.${branch}.remote`]) === 'origin' &&
   tryGit(repo, ['config', '--get', `branch.${branch}.merge`]) === `refs/heads/${branch}`;
 
-/** 提示里的命令是让人原样粘去跑的：路径里有空格之类的字符就加单引号。 */
+/** 提示里的命令是让人原样粘去跑的：路径、分支名里有空格、& 之类的字符就加单引号。 */
 const sh = (p: string): string => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
 
 export interface StageRequest {
@@ -701,7 +701,7 @@ export async function stageFolder(
         return fail({
           kind: 'worktree',
           what: `本地有分支 ${req.branch}，${remoteSays} —— 上一次呈折停在中途，留下的临时 worktree 还检出着它`,
-          hint: `清掉再来：git -C ${sh(repo)} worktree remove --force ${sh(holder)} && git -C ${sh(repo)} branch -D ${req.branch}`,
+          hint: `清掉再来：git -C ${sh(repo)} worktree remove --force ${sh(holder)} && git -C ${sh(repo)} branch -D ${sh(req.branch)}`,
         });
       }
       if (holder !== null) {
@@ -715,7 +715,7 @@ export async function stageFolder(
         return fail({
           kind: 'worktree',
           what: `本地有分支 ${req.branch}，${remoteSays}，而且它不是这个工具推上去过的 —— 多半是上一次呈折崩在中途留下的残留`,
-          hint: `确认上面没有要留的提交，清掉再来：git -C ${sh(repo)} worktree prune && git -C ${sh(repo)} branch -D ${req.branch}`,
+          hint: `确认上面没有要留的提交，清掉再来：git -C ${sh(repo)} worktree prune && git -C ${sh(repo)} branch -D ${sh(req.branch)}`,
         });
       }
       if (fetchFailed) {
