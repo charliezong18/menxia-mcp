@@ -288,6 +288,23 @@ describe('F4′ · 同名分支的折已画可 / 已关 → 原样重呈要拒�
   }, 60_000);
 });
 
+describe('关折删分支后同名重呈 → 被换掉的旧本地分支另存在哪儿，结果里要说', () => {
+  it('旧本地分支上的提交不在主干里 → warnings 里有一句说它另存在哪儿，那个提交仍挂在引用上', async () => {
+    const { repo, origin, src, docs } = fixture('re-open');
+    await openFolder({ title: 't', body, docs }, ref, deps);
+    const oldTip = git(repo, ['rev-parse', 're-open']);
+    // 那一折关了，远端分支删了
+    for (const p of gh.prs) p.state = 'closed';
+    git(origin, ['branch', '-D', 're-open']);
+
+    writeFileSync(join(src, 're-open.md'), '**English** · [中文](re-open.zh-CN.md)\n\n# Demo, second take\n\nPlain English body for the language ratio rule.\n');
+    const out = await openFolder({ title: 't', body, docs }, ref, deps);
+    expect(out.outcome).toBe('created');
+    expect(out.warnings.join('\n')).toContain('refs/menxia/replaced/re-open/');
+    expect(git(repo, ['rev-parse', `refs/menxia/replaced/re-open/${oldTip}`])).toBe(oldTip);
+  }, 60_000);
+});
+
 describe('F6 · 折建好了、label 没贴上 → 部分失败要报清楚，重试补齐', () => {
   it('label 那一步断网 → complete=false，incomplete 指名 labels 与补救；重试 → 补上，仍是一折', async () => {
     const { docs } = fixture('f6-labels');

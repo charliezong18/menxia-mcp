@@ -85,6 +85,79 @@ describe('规则 2 · 互链头「点得到对面」（第三轮评审后按 men
     const files = new Map([['docs/sub/a.md', EN('a')], ['docs/sub/a.zh-CN.md', ZH('a')]]);
     expect(rules(snap({ files }))).not.toContain(2);
   });
+
+  // 互链头里指向对面的链接，凡是 GitHub 上点得到的写法都算「点得到」，不判硬伤：
+  // 百分号转义、尖括号包起来的目标、文件名里带成对圆括号。写法与体例不同照旧只警告。
+  const noHard2 = (slug: string, enHead: string, zhHead: string): void => {
+    const files = new Map([
+      [`docs/${slug}.md`, `${enHead}\n\nAll prose here is English.`],
+      [`docs/${slug}.zh-CN.md`, `${zhHead}\n\n这里全是中文正文，占比足够高。`],
+    ]);
+    const f = lint(snap({ files })).filter((x) => x.rule === 2);
+    expect(f.filter((x) => x.severity === 'hard')).toEqual([]);
+  };
+
+  it('对面的文件名写成百分号转义 → 点得到，不是硬伤', () => {
+    noHard2('官制', '**English** · [中文](%E5%AE%98%E5%88%B6.zh-CN.md)', '[English](%E5%AE%98%E5%88%B6.md) · **中文**');
+  });
+
+  it('对面的文件名用尖括号包着（文件名带空格的正规写法）→ 点得到，不是硬伤', () => {
+    noHard2('my doc', '**English** · [中文](<my doc.zh-CN.md>)', '[English](<my doc.md>) · **中文**');
+  });
+
+  it('对面的文件名带成对圆括号 → 点得到，不是硬伤', () => {
+    noHard2('plan(2)', '**English** · [中文](plan(2).zh-CN.md)', '[English](plan(2).md) · **中文**');
+  });
+
+  it('对照：转义之后指的仍不是对面那个文件 → 照旧硬伤', () => {
+    const files = new Map([['docs/a.md', '**English** · [中文](%62.zh-CN.md)'], ['docs/a.zh-CN.md', ZH('a')]]);
+    expect(lint(snap({ files })).some((x) => x.rule === 2 && x.severity === 'hard')).toBe(true);
+  });
+
+  // 「点得到」认的是一个写完整的链接：`[文字](目标)`，尖括号要成对。写残了的在 GitHub 上点不到对面，照旧硬伤。
+  const hard2 = (zhHead: string): boolean => {
+    const files = new Map([['docs/a.md', EN('a')], ['docs/a.zh-CN.md', `${zhHead}\n\n这里全是中文正文，占比足够高。`]]);
+    return lint(snap({ files })).some((x) => x.rule === 2 && x.severity === 'hard');
+  };
+
+  it('尖括号只有右半边 `(a.md>)` → 不是指向对面的链接，照旧硬伤', () => {
+    expect(hard2('[English](a.md>) · **中文**')).toBe(true);
+  });
+
+  it('尖括号只有左半边 `(<a.md)` → 照旧硬伤', () => {
+    expect(hard2('[English](<a.md) · **中文**')).toBe(true);
+  });
+
+  it('链接文字少了开头的 `[` → 不是链接，照旧硬伤', () => {
+    expect(hard2('English](a.md) · **中文**')).toBe(true);
+  });
+
+  it('成对的尖括号后面还粘着别的字 `(<a.md>x)` → 不是链接，照旧硬伤', () => {
+    expect(hard2('[English](<a.md>x) · **中文**')).toBe(true);
+  });
+
+  it('尖括号里文件名前后多了空格 `(< a.md >)` → 指的不是对面那个文件，照旧硬伤', () => {
+    expect(hard2('[English](< a.md >) · **中文**')).toBe(true);
+  });
+
+  it('指向对面的链接整个套在另一个没写完的链接里 `[English]([](a.md)` → 照旧硬伤', () => {
+    expect(hard2('[English]([](a.md) · **中文**')).toBe(true);
+  });
+
+  it('文件名后面带查询串 `(a.md?plain=1)` → 照旧硬伤（没登记成放宽的写法）', () => {
+    expect(hard2('[English](a.md?plain=1) · **中文**')).toBe(true);
+  });
+
+  it('对照：原来就认的写法一样没少 —— 文件名里只有半边圆括号的照旧算点得到', () => {
+    const files = new Map([['docs/p(2.md', EN('p(2')], ['docs/p(2.zh-CN.md', '[English](p(2.md) · x) · **中文**\n\n这里全是中文正文，占比足够高。']]);
+    expect(lint(snap({ files })).some((x) => x.rule === 2 && x.severity === 'hard')).toBe(false);
+  });
+
+  it('对照：成对的尖括号、带 title 的照常算点得到', () => {
+    expect(hard2('[English](<a.md>) · **中文**')).toBe(false);
+    expect(hard2('[English](<a.md> "English") · **中文**')).toBe(false);
+    expect(hard2('[English](a.md "English") · **中文**')).toBe(false);
+  });
 });
 
 describe('规则 3 · .payload 例外 + 勿复制横幅', () => {
@@ -192,6 +265,207 @@ describe('规则 4 · 断图', () => {
     const files = new Map([
       ['docs/a.md', `${EN('a')}\n\n![x](assets/g.png)\n![y](assets/g.png)`],
       ['docs/a.zh-CN.md', `${ZH('a')}\n\n![x](assets/g.png)`],
+    ]);
+    expect(lint(snap({ files })).filter((f) => f.rule === 4)).toHaveLength(1);
+  });
+
+  // 图真在仓里、引用写法也合法，就不能报断图。下面每种写法一条。
+  const with4 = (ref: string, assets: string[]): number[] => {
+    const files = new Map([['docs/a.md', `${EN('a')}\n\n${ref}`], ['docs/a.zh-CN.md', ZH('a')]]);
+    return rules(snap({ files, assets: new Set(assets) }));
+  };
+
+  it('文件名带成对圆括号、图在 → 过', () => {
+    expect(with4('![s](assets/shot(1).png)', ['docs/assets/shot(1).png'])).not.toContain(4);
+  });
+
+  it('文件名带圆括号且空格写成 %20、图在 → 过', () => {
+    expect(with4('![s](assets/shot%20(1).png)', ['docs/assets/shot (1).png'])).not.toContain(4);
+  });
+
+  it('圆括号写成反斜杠转义、图在 → 过', () => {
+    expect(with4('![s](assets/shot\\(1\\).png)', ['docs/assets/shot(1).png'])).not.toContain(4);
+  });
+
+  it('尖括号包着的目标里带圆括号和空格、图在 → 过', () => {
+    expect(with4('![s](<assets/shot (1).png>)', ['docs/assets/shot (1).png'])).not.toContain(4);
+  });
+
+  it('带圆括号的文件名后面跟 title、图在 → 过', () => {
+    expect(with4('![s](assets/shot(1).png "第一版")', ['docs/assets/shot(1).png'])).not.toContain(4);
+  });
+
+  it('<img src> 带引号的文件名里有空格、图在 → 过', () => {
+    expect(with4('<img src="assets/site plan.png" width="600">', ['docs/assets/site plan.png'])).not.toContain(4);
+  });
+
+  it('对照：带圆括号的文件名、图不在 → 照旧硬伤，报的是完整文件名', () => {
+    const files = new Map([['docs/a.md', `${EN('a')}\n\n![s](assets/shot(1).png)`], ['docs/a.zh-CN.md', ZH('a')]]);
+    expect(lint(snap({ files }))).toContainEqual(
+      { rule: 4, severity: 'hard', subject: 'assets/shot(1).png', message: '断图：assets/shot(1).png' },
+    );
+  });
+
+  // `<img>` 认的是 `src` 这个属性本身：属性之间不留空白、用 `/` 隔开都还是 src；
+  // 别的属性的引号值里出现 `src=` 字样不算；`data-src` 不是 src。
+  it('<img> 属性之间没留空白（`alt="x"src=…`）、图不在 → 照旧硬伤', () => {
+    expect(with4('<p align="center"><img alt="x"src="assets/gone.png"></p>', [])).toContain(4);
+  });
+
+  it('<img> 用 `/` 隔开属性（`<img/src=…>`）、图不在 → 照旧硬伤', () => {
+    expect(with4('<div><img/src="assets/gone.png"></div>', [])).toContain(4);
+  });
+
+  it('<img> 前一个属性的引号值里有 `src=` 字样 → 认的是真正的 src 属性', () => {
+    expect(assetRefs('<img title="see src=assets/real.png" src="assets/gone.png">')).toEqual(['assets/gone.png']);
+    expect(with4('<img title="see src=assets/real.png" src="assets/gone.png">', ['docs/assets/real.png'])).toContain(4);
+    expect(with4('<img src="assets/real.png" title="x src=assets/gone.png">', ['docs/assets/real.png'])).not.toContain(4);
+  });
+
+  it('<img> 的 `data-src` 不是 src：只认 src 属性指的那张图', () => {
+    expect(assetRefs('<img data-src="assets/lazy.png" src="assets/shown.png">')).toEqual(['assets/shown.png']);
+  });
+
+  it('<img> 里引号没配上对 → 退回原来的认法，断图照报', () => {
+    expect(with4('<img alt=it\'s src="assets/gone.png">', [])).toContain(4);
+    expect(with4('<img title="see src=assets/gone.png">', [])).toContain(4);
+    expect(with4('<img src="assets/gone.png>', [])).toContain(4);
+  });
+
+  it('对照：同一行两张图各认各的，不串成一个目标', () => {
+    expect(assetRefs('![a](assets/a.png) 和 ![b](assets/b(2).png)（见上）').sort()).toEqual(['assets/a.png', 'assets/b(2).png']);
+  });
+
+  // 指到 assets 目录本身的链接（`assets/` 后面什么都没有）不是在引用哪张图，规则 4 不查、不报。
+  const all4 = (ref: string) => {
+    const files = new Map([['docs/a.md', `${EN('a')}\n\n${ref}`], ['docs/a.zh-CN.md', ZH('a')]]);
+    return lint(snap({ files })).filter((x) => x.rule === 4);
+  };
+
+  it('链接指到 assets 目录本身 `[assets/](assets/)` → 不是图片引用，规则 4 不报', () => {
+    expect(all4('全部截图在 [assets/](assets/) 里')).toEqual([]);
+  });
+
+  it('链接指到 assets 目录本身，带 `./` 前缀 `(./assets/)` → 规则 4 不报', () => {
+    expect(all4('[figs](./assets/)')).toEqual([]);
+  });
+
+  it('链接指到 assets 目录本身，带 `../` 前缀 `(../assets/)` → 规则 4 不报', () => {
+    expect(all4('[figs](../assets/)')).toEqual([]);
+  });
+
+  it('链接指到 assets 目录本身，尖括号包着 `(<assets/>)` → 规则 4 不报', () => {
+    expect(all4('[figs](<assets/>)')).toEqual([]);
+  });
+
+  it('<img> 的 src 只写到 assets 目录（`assets/` 后面什么都没有）→ 规则 4 不报', () => {
+    expect(all4('<img src="assets/">')).toEqual([]);
+    expect(all4('<img src=./assets/>')).toEqual([]);
+  });
+
+  it('对照：`assets/` 后面跟着空格 `(assets/ )` → 照旧硬伤（和以前一样）', () => {
+    expect(all4('[figs](assets/ )')).toEqual([{ rule: 4, severity: 'hard', subject: 'assets', message: '断图：assets' }]);
+  });
+
+  it('对照：`assets/` 后面有文件名、图不在 → 照旧硬伤', () => {
+    expect(all4('[figs](assets/gone.png) <img src="assets/gone2.png">').map((x) => x.subject)).toEqual(['assets/gone.png', 'assets/gone2.png']);
+  });
+
+  it('<img> 里另一个不带引号的属性值含 `src=` 字样 → 认的是真正的 src 属性', () => {
+    expect(assetRefs('<img alt=src=assets/real.png src=assets/gone.png>')).toEqual(['assets/gone.png']);
+    expect(assetRefs('<img alt=src=assets/gone.png src=assets/real.png>')).toEqual(['assets/real.png']);
+    expect(assetRefs('<img a=src=assets/x.png b=src=assets/y.png src=assets/real.png>')).toEqual(['assets/real.png']);
+  });
+
+  it('对照：<img> 写了两个 src 属性、第一个不紧跟在 `=` 后面 → 照旧认第一个', () => {
+    expect(assetRefs('<img src=assets/gone.png src=assets/real.png>')).toEqual(['assets/gone.png']);
+  });
+
+  it('对照：`<img>` 里只有别的属性值里那一处 `src=` → 退回原来的认法，断图照报', () => {
+    expect(with4('<img alt=src=assets/gone.png>', [])).toContain(4);
+    expect(with4('<img alt==src=assets/gone.png>', [])).toContain(4);
+    expect(with4('<img title="see src=assets/real.png" alt=src=assets/gone.png>', ['docs/assets/real.png'])).toContain(4);
+  });
+});
+
+// 规则 4 的本意是「文档里显示的每张图都得跟着进仓」。`assets/` 打头的引用照旧是硬伤（上面那组）；
+// 其余写法的相对图片引用（`chart.png`、`./img/x.png`、`<img src>`）同样按文档所在目录解析去查，
+// 查不到就**警告**（不阻断）：图要走 open_folder 的 assets 参数，正文按 `assets/` 打头引用。
+describe('规则 4 · 其余写法的相对图片引用（警告，不阻断）', () => {
+  const r4 = (body: string, assets: string[] = [], doc = 'docs/a.md') => {
+    const zh = doc.replace(/\.md$/, '.zh-CN.md');
+    const files = new Map([[doc, `${EN('a')}\n\n${body}`], [zh, ZH('a')]]);
+    return lint(snap({ files, assets: new Set(assets) })).filter((f) => f.rule === 4);
+  };
+
+  it('`![](chart.png)`：图其实在 docs/assets/ 下，正文没按 assets/ 引用 → 警告，说清该怎么写', () => {
+    const f = r4('![chart](chart.png)', ['docs/assets/chart.png']);
+    expect(f).toHaveLength(1);
+    expect(f[0]).toMatchObject({ rule: 4, severity: 'warn', subject: 'chart.png' });
+    expect(f[0]!.message).toContain('chart.png');
+    expect(f[0]!.message).toContain('assets/');
+    expect(hasHard(f)).toBe(false);
+  });
+
+  it('`![](./img/chart.png)` 仓里没有 → 警告', () => {
+    expect(r4('![chart](./img/chart.png)', ['docs/assets/chart.png']))
+      .toEqual([expect.objectContaining({ rule: 4, severity: 'warn', subject: 'img/chart.png' })]);
+  });
+
+  it('`<img src="images/chart.png">` 仓里没有 → 警告', () => {
+    expect(r4('<img src="images/chart.png" width="600">'))
+      .toEqual([expect.objectContaining({ rule: 4, severity: 'warn', subject: 'images/chart.png' })]);
+  });
+
+  it('图真在引用解析到的位置 → 不报', () => {
+    expect(r4('![chart](chart.png)\n<img src="./img/x.png">', ['docs/chart.png', 'docs/img/x.png'])).toEqual([]);
+  });
+
+  it('子目录文档按**文档自己的目录**解析：在就不报，不在就警告', () => {
+    expect(r4('![p](pic.png)', ['docs/sub/pic.png'], 'docs/sub/a.md')).toEqual([]);
+    expect(r4('![p](pic.png)', ['docs/pic.png'], 'docs/sub/a.md'))
+      .toEqual([expect.objectContaining({ rule: 4, severity: 'warn', subject: 'sub/pic.png' })]);
+  });
+
+  it('文件名带空格（%20）和成对圆括号、图在 → 不报', () => {
+    expect(r4('![c](my%20chart(1).png)', ['docs/my chart(1).png'])).toEqual([]);
+  });
+
+  it('带协议的地址、`//`、`/` 打头的路径、纯锚点都不是相对引用 → 不查', () => {
+    expect(r4([
+      '![a](https://example.com/a.png)',
+      '![b](data:image/png;base64,AAAA)',
+      '![c](//example.com/c.png)',
+      '![d](/abs/d.png)',
+      '![e](#fig)',
+      '<img src="https://example.com/f.png">',
+    ].join('\n'))).toEqual([]);
+  });
+
+  it('普通链接不是图片 → 不查', () => {
+    expect(r4('[下载报告](report.pdf) 和 [另一篇](other.md)')).toEqual([]);
+  });
+
+  it('写在代码里的例子不算引用', () => {
+    expect(r4('用法是 `![图](chart.png)`。\n\n```md\n![图](chart.png)\n```')).toEqual([]);
+  });
+
+  it('解析到 docs/ 与仓根 assets/ 之外 → 警告里照实说「这里核实不了」', () => {
+    const f = r4('![x](../img/x.png)');
+    expect(f).toEqual([expect.objectContaining({ rule: 4, severity: 'warn', subject: 'img/x.png' })]);
+    expect(f[0]!.message).toContain('核实不了');
+  });
+
+  it('`assets/` 打头的缺图照旧是硬伤，不会再多报一条警告', () => {
+    expect(r4('![x](assets/gone.png)')).toEqual([
+      { rule: 4, severity: 'hard', subject: 'assets/gone.png', message: '断图：assets/gone.png' },
+    ]);
+  });
+
+  it('中英两版引用同一张缺的图 → 只报一条', () => {
+    const files = new Map([
+      ['docs/a.md', `${EN('a')}\n\n![c](chart.png)\n![again](./chart.png)`],
+      ['docs/a.zh-CN.md', `${ZH('a')}\n\n![图](chart.png)`],
     ]);
     expect(lint(snap({ files })).filter((f) => f.rule === 4)).toHaveLength(1);
   });

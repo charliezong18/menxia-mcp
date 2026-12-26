@@ -532,6 +532,394 @@ describe('崩溃残留要说人话（第二轮评审）', () => {
   }, 30_000);
 });
 
+// 「本地有这条分支、远端没有」有三种来路，要分开认。说的状态要是真的，给的命令照着跑要管用，
+// 不是这个工具推上去过的分支一条都不动。
+describe('本地有分支、远端没有：来路分开认，说的话和给的命令都得是真的', () => {
+  const noLint = async (): Promise<void> => {};
+  const heads = (repo: string): string[] => git(repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/']).split('\n');
+
+  it('呈过的折关掉、远端分支删掉之后 —— 同名重呈照常推上去', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts);
+      // 折关掉，分支在远端那一侧被删
+      git(origin, ['branch', '-D', 'plan']);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      const again = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts);
+      expect(again.resumed).toBe(false);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(again.headSha);
+      expect(git(origin, ['show', 'plan:docs/plan.md'])).toBe('v2');
+      expect(git(repo, ['worktree', 'list'])).not.toContain('zhupi-wt-');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('上一次停在中途、临时 worktree 还占着分支 —— 给的清理命令照着跑能清掉，再呈就通', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    // 停在「开了临时 worktree、还没推」时留下的现场
+    const left = mkdtempSync(join(tmpdir(), 'zhupi-wt-'));
+    scratches.push(left);
+    git(repo, ['worktree', 'add', left, '-b', 'plan', 'origin/main']);
+    try {
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts)
+        .catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(msg).toContain('停在中途');
+      expect(msg).not.toContain('换个 slug');
+      const cmd = /清掉再来：(.*)$/m.exec(msg)?.[1];
+      expect(cmd, `提示里没有清理命令：${msg}`).toBeTruthy();
+      // 命令原样执行，必须成功
+      execFileSync('sh', ['-c', cmd!], { stdio: ['ignore', 'pipe', 'pipe'] });
+      expect(heads(repo)).not.toContain('plan');
+
+      const out = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(out.headSha);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('分支正被别的工作树检出着 —— 说出在哪儿，不给删除命令，那个工作树原样', async () => {
+    const { repo, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'held.md'), 'x\n');
+    const hand = join(scratch, 'hand');
+    git(repo, ['worktree', 'add', hand, '-b', 'held', 'origin/main']);
+    writeFileSync(join(hand, 'wip.txt'), '还没提交的东西\n');
+    try {
+      const e = await stageFolder(
+        { docs: [join(src, 'held.md')], branch: 'held', message: 'm' },
+        noLint,
+        { reviewPath: repo, lockPath: join(src, 'l.lock') },
+      ).catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(msg).toContain('分支 held');
+      expect(msg).toContain(git(hand, ['rev-parse', '--show-toplevel']));
+      expect(msg).not.toContain('branch -D');
+      expect(msg).not.toContain('worktree remove');
+      expect(heads(repo)).toContain('held');
+      expect(readFileSync(join(hand, 'wip.txt'), 'utf8')).toBe('还没提交的东西\n');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('不是这个工具推上去过的本地分支 —— 不动它（上面的提交还在），照旧报并给命令', async () => {
+    const { repo, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'mine.md'), 'x\n');
+    git(repo, ['checkout', '-q', '-b', 'mine']);
+    writeFileSync(join(repo, 'docs', 'note.md'), '手上的稿子\n');
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-q', '-m', 'wip']);
+    const tip = git(repo, ['rev-parse', 'mine']);
+    git(repo, ['checkout', '-q', 'main']);
+    try {
+      const e = await stageFolder(
+        { docs: [join(src, 'mine.md')], branch: 'mine', message: 'm' },
+        noLint,
+        { reviewPath: repo, lockPath: join(src, 'l.lock') },
+      ).catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(msg).toContain('分支 mine');
+      expect(msg).toContain('branch -D mine');
+      expect(git(repo, ['rev-parse', 'mine'])).toBe(tip);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('这次 fetch 没成功 —— 核实不了远端，就不替换以前呈过的本地分支', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts);
+      const tip = git(repo, ['rev-parse', 'plan']);
+      git(origin, ['branch', '-D', 'plan']);
+      git(repo, ['fetch', '-q', '--prune', 'origin']);
+      // 之后断网：远端现在什么样，问不到
+      git(repo, ['remote', 'set-url', 'origin', join(scratch, 'unreachable.git')]);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts)
+        .catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(msg).toContain('分支 plan');
+      expect(msg).toContain('fetch');
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(tip);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('push 没成功 —— 提示与实际一致：本地分支没有留下，原样重试能成', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    // 只让 push 不通，fetch 照常
+    git(repo, ['remote', 'set-url', '--push', 'origin', join(scratch, 'unreachable.git')]);
+    try {
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts)
+        .catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(msg).toContain('git push 失败');
+      expect(heads(repo)).not.toContain('plan');
+      expect(msg).not.toContain('留着');
+      expect(msg).not.toContain('手推');
+      expect(msg).toContain('原样重试');
+
+      git(repo, ['remote', 'set-url', '--push', 'origin', origin]);
+      const out = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(out.headSha);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  // 换掉以前呈过的本地分支（上面第一条）之前，那条分支上的东西得先有个着落：
+  // 呈完之后手上又提交过的话，那些提交别处都没有。
+  const refsHolding = (repo: string, sha: string): string[] =>
+    git(repo, ['for-each-ref', '--contains', sha, '--format=%(refname)']).split('\n').filter(Boolean);
+  /** 呈一次 → 在那条本地分支上手工再提交一笔（不推）→ 远端分支删掉。返回那笔手工提交。 */
+  async function pushedThenHandCommit(repo: string, origin: string, scratch: string, src: string, opts: { reviewPath: string; lockPath: string }): Promise<string> {
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts);
+    const side = join(scratch, 'side');
+    git(repo, ['worktree', 'add', '-q', side, 'plan']);
+    writeFileSync(join(side, 'docs', 'plan.md'), 'v1，手上又改了一版，没推\n');
+    git(side, ['commit', '-q', '-am', '手上的修订']);
+    const tip = git(side, ['rev-parse', 'HEAD']);
+    git(repo, ['worktree', 'remove', '--force', side]);
+    git(origin, ['branch', '-D', 'plan']);
+    return tip;
+  }
+
+  it('换掉旧的本地分支之前先把它另存 —— 重呈成功后旧提交仍挂在引用上，结果里说得出在哪儿', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const handTip = await pushedThenHandCommit(repo, origin, scratch, src, opts);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      const again = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(again.headSha);
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(again.headSha);
+      expect(refsHolding(repo, handTip)).toContain(`refs/menxia/replaced/plan/${handTip}`);
+      // 说得出在哪儿，给的查看命令照着跑看得到那个提交
+      expect(again.replacedNote).toContain('refs/menxia/replaced/plan/');
+      const cmd = /查看：(.*)$/m.exec(again.replacedNote ?? '')?.[1];
+      expect(cmd, `没有查看命令：${again.replacedNote}`).toBeTruthy();
+      expect(execFileSync('sh', ['-c', cmd!], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })).toContain(handTip);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('旧的本地分支已经整个在远端主干里 —— 照常换，不用多说那句话', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    writeFileSync(join(src, 'plan-2.md'), '下一篇\n');
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const first = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v1' }, noLint, opts);
+      // 那一折原样并进了主干，分支随后删掉
+      git(origin, ['update-ref', 'refs/heads/main', first.headSha]);
+      git(origin, ['branch', '-D', 'plan']);
+
+      const again = await stageFolder({ docs: [join(src, 'plan-2.md')], branch: 'plan', message: 'v2' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(again.headSha);
+      expect(again.replacedNote).toBeUndefined();
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('换了之后这次体例没过 —— 旧提交仍挂在引用上，本地分支放回原样，改好原样再来能成', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const handTip = await pushedThenHandCommit(repo, origin, scratch, src, opts);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, async () => { throw new Error('体例不合格'); }, opts)
+        .catch((x: unknown) => x);
+      expect(String((e as Error).message)).toContain('体例不合格');
+      expect(refsHolding(repo, handTip)).toContain(`refs/menxia/replaced/plan/${handTip}`);
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(handTip);
+      expect(git(repo, ['worktree', 'list'])).not.toContain('zhupi-wt-');
+      expect(() => git(origin, ['rev-parse', '--verify', 'plan'])).toThrow();
+
+      const out = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(out.headSha);
+      expect(refsHolding(repo, handTip)).toContain(`refs/menxia/replaced/plan/${handTip}`);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('换了之后 push 没成功 —— 本地分支放回原样，提示与实际一致，通了原样重试能成', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const handTip = await pushedThenHandCommit(repo, origin, scratch, src, opts);
+      git(repo, ['remote', 'set-url', '--push', 'origin', join(scratch, 'unreachable.git')]);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts)
+        .catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(msg).toContain('git push 失败');
+      expect(msg).not.toContain('什么都没留下');
+      expect(msg).toContain('原样重试');
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(handTip);
+
+      git(repo, ['remote', 'set-url', '--push', 'origin', origin]);
+      const out = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(out.headSha);
+      expect(refsHolding(repo, handTip)).toContain(`refs/menxia/replaced/plan/${handTip}`);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('换分支那一步本身没成 —— 原来的本地分支原样留着，毛病去掉后原样再来能成', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const handTip = await pushedThenHandCommit(repo, origin, scratch, src, opts);
+      // 让开 worktree 那一步报失败：仓里一个返回非零的 post-checkout 钩子
+      const hook = join(git(repo, ['rev-parse', '--absolute-git-dir']), 'hooks', 'post-checkout');
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts)
+        .catch((x: unknown) => x);
+      expect(String((e as Error).message)).toContain('git worktree add 失败');
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(handTip);
+      expect(git(repo, ['worktree', 'list'])).not.toContain('zhupi-wt-');
+
+      rmSync(hook);
+      const out = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'plan'])).toBe(out.headSha);
+      expect(refsHolding(repo, handTip)).toContain(`refs/menxia/replaced/plan/${handTip}`);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('没推上去、而分支在这期间被别处改过 —— 不把它指回去，别处写进来的提交还在，照实报', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const handTip = await pushedThenHandCommit(repo, origin, scratch, src, opts);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      // 这次呈到一半（提交之后、推之前），别处把这条分支指到了另一个提交
+      let moved = '';
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, async () => {
+        moved = git(repo, ['commit-tree', `${handTip}^{tree}`, '-p', handTip, '-m', '别处写进来的一笔']);
+        git(repo, ['update-ref', 'refs/heads/plan', moved]);
+        throw new Error('体例不合格');
+      }, opts).catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(moved).not.toBe('');
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(moved);
+      expect(msg).toContain('分支 plan');
+      expect(msg).not.toContain('放回了');
+      expect(msg).toContain('refs/menxia/replaced/plan/');
+      expect(refsHolding(repo, handTip)).toContain(`refs/menxia/replaced/plan/${handTip}`);
+      expect(git(repo, ['worktree', 'list'])).not.toContain('zhupi-wt-');
+      expect(() => git(origin, ['rev-parse', '--verify', 'plan'])).toThrow();
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('旧版本另存不下来 —— 不换，本地分支原样，照实报', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const handTip = await pushedThenHandCommit(repo, origin, scratch, src, opts);
+      // 另存要用的位置被一个同名引用占着，写不进去
+      git(repo, ['update-ref', 'refs/menxia/replaced/plan', handTip]);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, noLint, opts)
+        .catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(msg).toContain('分支 plan');
+      expect(msg).toContain('本地分支没有动');
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(handTip);
+      expect(() => git(origin, ['rev-parse', '--verify', 'plan'])).toThrow();
+      expect(git(repo, ['worktree', 'list'])).not.toContain('zhupi-wt-');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  // 提示里的命令是给人原样粘去跑的：分支名同路径一样，带 shell 另作解释的字符时要加引号。
+  it('打印出来的命令照着粘贴就能用：分支名带 & —— 停在中途、临时 worktree 还占着', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    const left = mkdtempSync(join(tmpdir(), 'zhupi-wt-'));
+    scratches.push(left);
+    git(repo, ['worktree', 'add', left, '-b', 'q&a', 'origin/main']);
+    try {
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'q&a', message: 'v1' }, noLint, opts)
+        .catch((x: unknown) => x);
+      const cmd = /清掉再来：(.*)$/m.exec(String((e as Error).message))?.[1];
+      expect(cmd, `提示里没有清理命令：${String((e as Error).message)}`).toBeTruthy();
+      execFileSync('sh', ['-c', cmd!], { cwd: src, stdio: ['ignore', 'pipe', 'pipe'] });
+      expect(heads(repo)).not.toContain('q&a');
+
+      const out = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'q&a', message: 'v1' }, noLint, opts);
+      expect(git(origin, ['rev-parse', '--verify', 'q&a'])).toBe(out.headSha);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('打印出来的命令照着粘贴就能用：分支名带 & —— 不是这个工具推上去过的本地分支', async () => {
+    const { repo, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    writeFileSync(join(src, 'plan.md'), 'v1\n');
+    git(repo, ['branch', 'q&a', 'origin/main']);
+    try {
+      const e = await stageFolder(
+        { docs: [join(src, 'plan.md')], branch: 'q&a', message: 'v1' },
+        noLint,
+        { reviewPath: repo, lockPath: join(src, 'l.lock') },
+      ).catch((x: unknown) => x);
+      const cmd = /清掉再来：(.*)$/m.exec(String((e as Error).message))?.[1];
+      expect(cmd, `提示里没有清理命令：${String((e as Error).message)}`).toBeTruthy();
+      execFileSync('sh', ['-c', cmd!], { cwd: src, stdio: ['ignore', 'pipe', 'pipe'] });
+      expect(heads(repo)).not.toContain('q&a');
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 describe('两条只能靠接缝证的防御（变异战役里原样存活过）', () => {
   // 时序：B 判陈旧 → B 被调度走 → A 抢锁成功并进临界区 → B 才动手 rename，
   // 挪走的是 A 刚建的**有效**锁。不核对的话 B 顺手就把它删了，两个人同时在里面。

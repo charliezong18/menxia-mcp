@@ -60,11 +60,72 @@ const ZH_HEAD = (slug: string) => `[English](${slug}.md) · **中文**`;
  * （menxia 的 `link.js` 解析相对链接时也会吃掉 `./`。）
  */
 function linksToSibling(firstLine: string, sibling: string): boolean {
+  // 百分号转义、尖括号包着的目标、文件名里成对的圆括号，在 GitHub 上都点得到对面，所以都算「点得到」。
+  // 放宽的只有这三样，别的照旧逐字比（查询串、锚点都不剥）。
+  const same = (target: string): boolean => {
+    let r = target.replace(/\\([()])/g, '$1');
+    try {
+      r = decodeURIComponent(r);
+    } catch {
+      /* 不是合法转义就按原样 */
+    }
+    return r.replace(/^\.\//, '') === sibling;
+  };
+  // 哪儿算一个链接的开头，照旧按原来的认法找：写完整的 `[文字](…)`，一个接一个、互不重叠。
   for (const m of firstLine.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
-    const target = (m[1] ?? '').trim().replace(/^\.\//, '').replace(/\s+["'].*$/, '');
-    if (target === sibling) return true;
+    const here = firstLine.slice(m.index ?? 0);
+    // 尖括号写法：`<…>` 要成对，后面只能再跟 title，然后就是收尾的 `)`。尖括号里的空白是文件名的一部分，不剥。
+    const angle = /^\[[^\]]*\]\([ \t]*<([^<>]*)>(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)/.exec(here);
+    if (angle !== null && same(angle[1]!)) return true;
+    // 不带尖括号的：先按原来的认法（到第一个 `)` 为止），再按 `linkTargets` 的认法（圆括号成对的算文件名的
+    // 一部分）。title 剥掉；尖括号不剥 —— 只写了半边的 `<`、`>` 留在目标里，自然比不上。
+    for (const raw of [m[1]!, ...linkTargets(here, /^\[[^\]]*\]\(/g)]) {
+      if (same(raw.replace(/\s+["'].*$/, '').trim())) return true;
+    }
   }
   return false;
+}
+
+/**
+ * 一段文字里每个 `](目标)` 的目标原文（链接和图片是同一个语法；title 还在里面，交给 `cleanRef` 剥）。
+ *
+ * 按 CommonMark 认目标的边界，不是「到第一个 `)` 为止」：
+ *   · `<…>` 包起来的整段是目标（文件名带空格、带括号时的正规写法）；
+ *   · 不包的，目标里的圆括号要成对 —— `shot(1).png` 是一个完整的文件名；`\(` `\)` 是字面括号。
+ * 同一行里括号配不上对时，退回「到第一个 `)` 为止」（原来的认法，可以跨行）。
+ * 目标里允许空格：文件名带空格的图要能认出来（见 `assetRefs` 里的说明）。
+ */
+function linkTargets(text: string, opener: RegExp = /\]\(/g): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(opener)) {
+    let i = (m.index ?? 0) + m[0].length;
+    while (text[i] === ' ' || text[i] === '\t') i += 1;
+    if (text[i] === '<') {
+      const close = text.indexOf('>', i + 1);
+      const eol = text.indexOf('\n', i + 1);
+      if (close > 0 && (eol < 0 || close < eol)) {
+        out.push(text.slice(i, close + 1));
+        continue;
+      }
+    }
+    let end = -1;
+    let depth = 0;
+    for (let k = i; k < text.length && text[k] !== '\n'; k += 1) {
+      const c = text[k];
+      if (c === '\\' && (text[k + 1] === '(' || text[k + 1] === ')')) k += 1;
+      else if (c === '(') depth += 1;
+      else if (c === ')') {
+        if (depth === 0) {
+          end = k;
+          break;
+        }
+        depth -= 1;
+      }
+    }
+    if (end < 0) end = text.indexOf(')', i);
+    if (end > i) out.push(text.slice(i, end));
+  }
+  return out;
 }
 
 /** 待发正文的中文版必须有的横幅。 */
@@ -131,6 +192,12 @@ export function hasProse(md: string): boolean {
  */
 const ASSET_REF = /^(?:\.{1,2}\/)*assets\//;
 
+// `assets/` 后面什么都没有的目标，指的是 assets 目录本身，不是哪张图：不取（一直是这样）。
+// 看的是目标的原文、收拾之前：`(assets/ )` 这样后面还跟着空格的，照旧取。
+// 链接目标和 `<img>` 的 src 各按各原来的认法：`assets/` 后面紧跟着的得是一个算进文件名的字符。
+const LINK_DIR_ONLY = /^\s*<?\s*(?:\.{1,2}\/)*assets\/(?:[)>]|$)/;
+const SRC_DIR_ONLY = /^\s*(?:\.{1,2}\/)*assets\/(?:["'\s>]|$)/;
+
 /** 正文里引用的 assets 路径。**必须先剥代码跨度**（规则 4 的病历见 strip.ts）。 */
 export function assetRefs(md: string): string[] {
   const prose = stripCode(md);
@@ -140,7 +207,13 @@ export function assetRefs(md: string): string[] {
   // 代价是要自己剥掉 title（`![x](assets/a.png "说明")`）和锚点。
   // `<…>` 包起来的目标（CommonMark 允许，文件名带空格时的正规写法）也要认 ——
   // 上一版要求 `](` 后面紧跟 assets/，`![x](<assets/a b.png>)` 整条不被提取，断图漏报（HARDENING L4）。
-  for (const m of prose.matchAll(/\]\(<?((?:\.{1,2}\/)*assets\/[^)>]+)>?[^)]*\)/g)) out.add(cleanRef(m[1]!));
+  // 目标的边界按 `linkTargets` 认：文件名里成对的圆括号、`<…>` 里的括号和空格都是文件名的一部分，
+  // 不在第一个 `)` 处截断 —— 截断了，一张真在仓里的图会被报成断图。
+  for (const raw of linkTargets(prose)) {
+    if (LINK_DIR_ONLY.test(raw)) continue;
+    const r = cleanRef(raw);
+    if (ASSET_REF.test(r)) out.add(r);
+  }
   // 引用式链接定义：`[p]: assets/a.png`
   // 取到**行尾**再收拾，不用 `\S+` —— 那正是上一条刚修掉的空格文件名 bug，
   // 我在新加的这个分支里又种了一遍（第二轮评审抓到）。
@@ -149,7 +222,70 @@ export function assetRefs(md: string): string[] {
     if (ASSET_REF.test(r)) out.add(r);
   }
   // HTML <img src>（**刻意改进**：老脚本只认 markdown 语法，SPEC §5.2 记为改进 #4）
-  for (const m of prose.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']?((?:\.{1,2}\/)*assets\/[^"'\s>]+)/gi)) out.add(cleanRef(m[1]!));
+  for (const src of imgSrcs(prose)) {
+    if (SRC_DIR_ONLY.test(src)) continue;
+    const r = cleanRef(src);
+    if (ASSET_REF.test(r)) out.add(r);
+  }
+  return [...out];
+}
+
+// `src=值`。带引号的取到配对的引号为止（文件名可以带空格）；不带引号的取到空白或 `>`
+// （只有开头的引号、后面再没有配对的，也按不带引号取）。
+// 认的是 `src` 这一个属性：它前面可以是空白、`/`、上一个属性收尾的引号（属性之间不留空白也还是 src），
+// 但不能是属性名的一部分 —— `data-src` 之类的不算。
+const SRC_ATTR = String.raw`(?<![\w:.-])src\s*=\s*(?:"([^"]*)"|'([^']*)'|["']?([^"'\s>]+))`;
+// 走到 src 之前，别的属性的引号值整段跳过（里面出现 `src=` 字样不算）。每个字符只有一种走法，不回头重试。
+// （`y`：只从指定的那个 `<img` 起头认，认不出不往后找 —— 没有 src 的标签不能认到后面别的标签上去。）
+const ATTRS_BEFORE = String.raw`(?:[^>"']|"[^">]*"|'[^'>]*')*?`;
+const IMG_SRC = new RegExp(String.raw`<img\b` + ATTRS_BEFORE + `(${SRC_ATTR})`, 'iy');
+// 上面那样认不出 src 的标签（引号在标签里配不上对，或者 `src=` 只出现在引号值里），
+// 退回原来的认法：`>` 之前第一处 `src=`。
+const IMG_SRC_LOOSE = new RegExp(String.raw`<img\b[^>]*?(${SRC_ATTR})`, 'iy');
+// 接着往后找下一个 src 属性（不紧跟在 `=` 后面的），从上一处的值之后起头。
+const SRC_AFTER = new RegExp(ATTRS_BEFORE + `(?<!=)(${SRC_ATTR})`, 'iy');
+
+/** 一段文字里每个 `<img>` 标签的 src 值（原文，未收拾）。 */
+function imgSrcs(text: string): string[] {
+  const out: string[] = [];
+  for (const tag of text.matchAll(/<img\b/gi)) {
+    for (const re of [IMG_SRC, IMG_SRC_LOOSE]) {
+      re.lastIndex = tag.index ?? 0;
+      let m = re.exec(text);
+      if (m === null) continue;
+      // 认到的这处 `src=` 紧跟在 `=` 后面：它是别的属性不带引号的值的开头（`alt=src=…`），不是 src 属性。
+      // 这个值之后标签里还有 src 属性，就认后面那个；没有，还是认它（原来报的断图不少报）。
+      if (re === IMG_SRC && text[re.lastIndex - m[1]!.length - 1] === '=') {
+        SRC_AFTER.lastIndex = re.lastIndex;
+        m = SRC_AFTER.exec(text) ?? m;
+      }
+      out.push(m[2] ?? m[3] ?? m[4] ?? '');
+      break;
+    }
+  }
+  return out;
+}
+
+/** markdown 图片语法的开头：`![说明](`（说明里允许套一层方括号）。 */
+const IMAGE_OPEN = /!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(/g;
+
+/**
+ * 正文里**其余写法**的相对图片引用：`![…](chart.png)`、`![…](./img/x.png)`、`<img src="images/x.png">`。
+ * `assets/` 那一族不在这里（归 `assetRefs`，缺了是硬伤）。
+ *
+ * 只认图片（markdown 的 `![…](…)` 和 `<img>`），普通链接不算。带协议的地址（`https:` / `data:` …）、
+ * `//` 或 `/` 打头的路径、纯锚点都不是「相对文档的引用」，不取。
+ * 引用式图片（`![x][k]` 配 `[k]: …`）这里不取 —— 定义行分不出是图还是链接。
+ */
+export function otherImageRefs(md: string): string[] {
+  const prose = stripCode(md);
+  const out = new Set<string>();
+  const take = (raw: string): void => {
+    const r = cleanRef(raw);
+    if (r !== '' && !ASSET_REF.test(r) && !/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(r)) out.add(r);
+  };
+  for (const raw of linkTargets(prose, IMAGE_OPEN)) take(raw);
+  for (const src of imgSrcs(prose)) take(src);
   return [...out];
 }
 
@@ -164,6 +300,8 @@ function cleanRef(ref: string): string {
   // 老脚本放行、新版判硬伤，而这个行为改变没登记进刻意改进表（第二轮评审）。
   // markdown 里给图片路径加锚点本来就没意义，不值得为它误伤真文件名。
   let r = ref.trim().replace(/^<|>$/g, '').replace(/\s+["'].*$/, '').trim();
+  // `\(` `\)` 是 markdown 里写字面括号的办法，文件名里没有那个反斜杠。
+  r = r.replace(/\\([()])/g, '$1');
   // `?raw=true` 之类的查询串不是文件名的一部分（GitHub 上常见的写法），剥掉再比（HARDENING L4）。
   r = r.replace(/\?[^/]*$/, '');
   try {
@@ -319,6 +457,33 @@ export function lint(snap: Snapshot): Finding[] {
     }
   }
   for (const ref of [...missing].sort()) push(4, 'hard', ref, `断图：${ref}`);
+
+  // ── 规则 4（警告档）：其余写法的相对图片引用（2026-12 补）──
+  // 规则 4 的本意是「文档里显示的每张图都得跟着进仓」，上面只查得到 `assets/` 打头的那一族。
+  // `![](chart.png)`、`./img/x.png`、`<img src="images/x.png">` 同样按文档所在目录解析去查。
+  // **只警告、不阻断**：open_folder 只会把图放进 `docs/assets/`，判成硬伤的话，一篇正文里的
+  // 相对图片路径是写给别处用的稿子（待发的 README 之类）就没有合规的办法呈上来了，
+  // 只能去改正文 —— 而「拦太死把人逼向绕过闸门」是这个项目自己记着的教训。
+  // 解析到 docs/ 与仓根 assets/ 之外的，快照里没有那一块的文件清单，照实说核实不了。
+  const loose = new Map<string, string>();
+  for (const f of snap.changed) {
+    const md = snap.files.get(f);
+    if (md === undefined) continue;
+    const baseDir = f.includes('/') ? f.slice(0, f.lastIndexOf('/') + 1) : '';
+    for (const ref of otherImageRefs(md)) {
+      const resolved = normalizePath(baseDir + ref);
+      if (!snap.assets.has(resolved) && !loose.has(resolved)) loose.set(resolved, ref);
+    }
+  }
+  const HOW = '图走 open_folder 的 assets 参数（落在 docs/assets/ 下），正文按 assets/ 打头引用';
+  for (const resolved of [...loose.keys()].sort()) {
+    const ref = loose.get(resolved)!;
+    const shown = resolved.replace(/^docs\//, '');
+    const indexed = resolved.startsWith('docs/') || resolved.startsWith('assets/');
+    push(4, 'warn', shown, indexed
+      ? `图可能是断的：正文引用 ${ref}，按文档所在目录解析到 ${resolved}，仓里没有这个文件（不阻断）。${HOW}`
+      : `图片引用 ${ref} 解析到 ${resolved}，在 docs/ 与仓根 assets/ 之外，这里核实不了它在不在仓里（不阻断）。${HOW}`);
+  }
 
   // ── 规则 8：PR body 五段（按**标题**匹配；缺项只警告）──
   // 老脚本用 `grep -q "$sec"`，段名出现在 body 任何位置即算过（需求 R6）。

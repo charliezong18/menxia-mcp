@@ -214,6 +214,41 @@ describe('read_comments：主人写的整段话读得全', () => {
     expect(out.map((c) => [c.body, c.bodyTruncated === true])).toEqual([['可', false], ['第三节再想想。', false]]);
   });
 
+  // 他在 GitHub 网页上提交 review 时写的小结（不是从门下发出的）也是要照着办的话：
+  // 和会话区的判走同一套规矩 —— 没处理的给全文，处理过的超长才截、截了明着标。
+  const webReview = (id: number, body: string) => ({ id, body, submitted_at: AT, state: 'COMMENTED', user: { login: 'o' } });
+
+  it('GitHub 网页上提交 review 时写的小结：读得到，没处理的给全文', async () => {
+    serve([], [webReview(9100, LONG)]);
+    const d = await readFolder(7, REF, {});
+    expect(d.conversation).toHaveLength(1);
+    const c = d.conversation[0]!;
+    expect(c).toMatchObject({ id: 9100, answered: 'pending', fromReview: true });
+    expect(c.body).toBe(LONG);
+    expect(c.bodyTruncated).toBeUndefined();
+    expect(d.counts.needsReply).toBe(1);
+    expect(d.attention.map((a) => [a.kind, a.id])).toEqual([['conversation', 9100]]);
+  });
+
+  it('小结记过已处理：超长的默认只给开头并明着标；full: true 给全文', async () => {
+    serve([], [webReview(9100, LONG)]);
+    const c = (await readFolder(7, REF, handled(9100))).conversation[0]!;
+    expect(c.answered).toBe('handled');
+    expect(c.bodyTruncated).toBe(true);
+    expect(c.bodyLength).toBe(LONG.length);
+    serve([], [webReview(9100, LONG)]);
+    const full = (await readFolder(7, REF, handled(9100), { full: true })).conversation[0]!;
+    expect(full.body).toBe(LONG);
+    expect(full.bodyTruncated).toBeUndefined();
+  });
+
+  it('不带他的话的 review（空正文、阅读台的固定正文）不变成判', async () => {
+    serve([], [webReview(1, ''), webReview(2, '门下 · 3 条')]);
+    const d = await readFolder(7, REF, {});
+    expect(d.conversation).toEqual([]);
+    expect(d.counts.needsReply).toBe(0);
+  });
+
   describe('扫全部折（不传 pr）走同一套规则', () => {
     // readAll 自己读状态文件（不能注入），所以给它一份临时的，不碰真实的那份。
     let dir: string, prev: string | undefined;
