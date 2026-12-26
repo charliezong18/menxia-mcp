@@ -370,6 +370,22 @@ describe('规则 4 · 断图', () => {
   it('对照：`assets/` 后面有文件名、图不在 → 照旧硬伤', () => {
     expect(all4('[figs](assets/gone.png) <img src="assets/gone2.png">').map((x) => x.subject)).toEqual(['assets/gone.png', 'assets/gone2.png']);
   });
+
+  it('<img> 里另一个不带引号的属性值含 `src=` 字样 → 认的是真正的 src 属性', () => {
+    expect(assetRefs('<img alt=src=assets/real.png src=assets/gone.png>')).toEqual(['assets/gone.png']);
+    expect(assetRefs('<img alt=src=assets/gone.png src=assets/real.png>')).toEqual(['assets/real.png']);
+    expect(assetRefs('<img a=src=assets/x.png b=src=assets/y.png src=assets/real.png>')).toEqual(['assets/real.png']);
+  });
+
+  it('对照：<img> 写了两个 src 属性、第一个不紧跟在 `=` 后面 → 照旧认第一个', () => {
+    expect(assetRefs('<img src=assets/gone.png src=assets/real.png>')).toEqual(['assets/gone.png']);
+  });
+
+  it('对照：`<img>` 里只有别的属性值里那一处 `src=` → 退回原来的认法，断图照报', () => {
+    expect(with4('<img alt=src=assets/gone.png>', [])).toContain(4);
+    expect(with4('<img alt==src=assets/gone.png>', [])).toContain(4);
+    expect(with4('<img title="see src=assets/real.png" alt=src=assets/gone.png>', ['docs/assets/real.png'])).toContain(4);
+  });
 });
 
 // 规则 4 的本意是「文档里显示的每张图都得跟着进仓」。`assets/` 打头的引用照旧是硬伤（上面那组）；

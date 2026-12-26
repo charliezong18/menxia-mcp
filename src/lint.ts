@@ -237,10 +237,13 @@ export function assetRefs(md: string): string[] {
 const SRC_ATTR = String.raw`(?<![\w:.-])src\s*=\s*(?:"([^"]*)"|'([^']*)'|["']?([^"'\s>]+))`;
 // 走到 src 之前，别的属性的引号值整段跳过（里面出现 `src=` 字样不算）。每个字符只有一种走法，不回头重试。
 // （`y`：只从指定的那个 `<img` 起头认，认不出不往后找 —— 没有 src 的标签不能认到后面别的标签上去。）
-const IMG_SRC = new RegExp(String.raw`<img\b(?:[^>"']|"[^">]*"|'[^'>]*')*?` + SRC_ATTR, 'iy');
+const ATTRS_BEFORE = String.raw`(?:[^>"']|"[^">]*"|'[^'>]*')*?`;
+const IMG_SRC = new RegExp(String.raw`<img\b` + ATTRS_BEFORE + `(${SRC_ATTR})`, 'iy');
 // 上面那样认不出 src 的标签（引号在标签里配不上对，或者 `src=` 只出现在引号值里），
 // 退回原来的认法：`>` 之前第一处 `src=`。
-const IMG_SRC_LOOSE = new RegExp(String.raw`<img\b[^>]*?` + SRC_ATTR, 'iy');
+const IMG_SRC_LOOSE = new RegExp(String.raw`<img\b[^>]*?(${SRC_ATTR})`, 'iy');
+// 接着往后找下一个 src 属性（不紧跟在 `=` 后面的），从上一处的值之后起头。
+const SRC_AFTER = new RegExp(ATTRS_BEFORE + `(?<!=)(${SRC_ATTR})`, 'iy');
 
 /** 一段文字里每个 `<img>` 标签的 src 值（原文，未收拾）。 */
 function imgSrcs(text: string): string[] {
@@ -248,11 +251,16 @@ function imgSrcs(text: string): string[] {
   for (const tag of text.matchAll(/<img\b/gi)) {
     for (const re of [IMG_SRC, IMG_SRC_LOOSE]) {
       re.lastIndex = tag.index ?? 0;
-      const m = re.exec(text);
-      if (m !== null) {
-        out.push(m[1] ?? m[2] ?? m[3] ?? '');
-        break;
+      let m = re.exec(text);
+      if (m === null) continue;
+      // 认到的这处 `src=` 紧跟在 `=` 后面：它是别的属性不带引号的值的开头（`alt=src=…`），不是 src 属性。
+      // 这个值之后标签里还有 src 属性，就认后面那个；没有，还是认它（原来报的断图不少报）。
+      if (re === IMG_SRC && text[re.lastIndex - m[1]!.length - 1] === '=') {
+        SRC_AFTER.lastIndex = re.lastIndex;
+        m = SRC_AFTER.exec(text) ?? m;
       }
+      out.push(m[2] ?? m[3] ?? m[4] ?? '');
+      break;
     }
   }
   return out;
