@@ -252,6 +252,30 @@ function tryGit(cwd: string, args: string[]): string | null {
 const refExists = (repo: string, ref: string): boolean =>
   tryGit(repo, ['rev-parse', '--verify', '--quiet', ref]) !== null;
 
+/** 临时 worktree 的目录名前缀。认「这是呈折自己留下的」也靠它。 */
+const WT_PREFIX = 'zhupi-wt-';
+
+/** 哪个工作树正检出着这条分支（路径是 git 自己报的）；没有就是 null。 */
+function holderOf(repo: string, branch: string): string | null {
+  let cur: string | null = null;
+  for (const l of (tryGit(repo, ['worktree', 'list', '--porcelain']) ?? '').split('\n')) {
+    if (l.startsWith('worktree ')) cur = l.slice('worktree '.length);
+    else if (l === `branch refs/heads/${branch}`) return cur;
+  }
+  return null;
+}
+
+/**
+ * 这条本地分支是不是**这个工具推上去过的**。凭据是 git 自己记的上游：呈折用 `push -u origin <分支>`，
+ * 推成功了 git 才把上游记成 origin 上的同名分支；刚从基线切出来、还没推的分支，上游记的是基线。
+ */
+const pushedBefore = (repo: string, branch: string): boolean =>
+  tryGit(repo, ['config', '--get', `branch.${branch}.remote`]) === 'origin' &&
+  tryGit(repo, ['config', '--get', `branch.${branch}.merge`]) === `refs/heads/${branch}`;
+
+/** 提示里的命令是让人原样粘去跑的：路径里有空格之类的字符就加单引号。 */
+const sh = (p: string): string => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+
 export interface StageRequest {
   /** 本机绝对路径，双语一对都要给。 */
   docs: string[];
@@ -629,11 +653,13 @@ export async function stageFolder(
     const fetchFailed = tryGit(repo, ['fetch', '-q', '--prune', 'origin']) === null;
 
     // **本地有 / 远端有，是两件完全不同的事，提示不能一样。**（第二轮评审 2026-07-30）
-    // 成功路径只在 push 之后才保留本地分支，而 push 会同时建出远端分支。
-    // 所以「本地有、远端没有」唯一的来源是**上一次跑到一半死了**（SIGKILL、OOM、断电）——
-    // 那时 finally 没执行，本地分支和临时 worktree 都留着。
-    // 上一版对这种情况说的是「换个 slug」，等于让人绕开一次崩溃残留，
-    // 下次还会再撞上；而真相是「删掉它重来就行」。
+    // 「本地有、远端没有」有三种来路，各说各的（2026-12 补；上一版把三种都说成「崩溃残留」）：
+    //   ① 这条分支以前呈成功过（成功后本地分支是留着的），后来折关了、远端分支删了 ——
+    //      同名重呈是正当的（#74）。认它的凭据见 `pushedBefore()`；这次 fetch 成功、确认远端
+    //      确实没有了，才把旧的本地分支换掉重来。
+    //   ② 上一次呈折停在中途（SIGKILL、OOM、断电），finally 没执行：本地分支留着，
+    //      临时 worktree 多半也还在、还检出着这条分支 —— 清理命令得先收那个 worktree。
+    //   ③ 别的工作树正检出着它，或者它根本不是这个工具推上去过的 —— 不动它，照实说。
     const localHas = refExists(repo, `refs/heads/${req.branch}`);
     const remoteHas = refExists(repo, `refs/remotes/origin/${req.branch}`);
     if (remoteHas) {
@@ -665,22 +691,52 @@ export async function stageFolder(
           '有就去那条分支上推新版本；没有折只有分支的话，是上次建折失败留下的孤儿，直接对它建折别重推。',
       });
     }
+    // 旧的本地分支要不要换掉重来（上面的 ①）。只有全部成立才换，其余一律照实报、不动它。
+    let replaceLocal = false;
     if (localHas) {
-      return fail({
-        kind: 'worktree',
-        what: `本地有分支 ${req.branch}，但远端没有 —— 这是上一次呈折崩在中途留下的残留`,
-        hint: `远端一片干净，什么都没发生过。清掉再来：git -C ${repo} worktree prune && git -C ${repo} branch -D ${req.branch}`,
-      });
+      // fetch 没成功时「远端没有」只是本地记录的说法，话要照实说。
+      const remoteSays = fetchFailed ? '本地记录里远端没有（这次 git fetch 没成功，核实不了）' : '远端没有';
+      const holder = holderOf(repo, req.branch);
+      if (holder !== null && basename(holder).startsWith(WT_PREFIX)) {
+        return fail({
+          kind: 'worktree',
+          what: `本地有分支 ${req.branch}，${remoteSays} —— 上一次呈折停在中途，留下的临时 worktree 还检出着它`,
+          hint: `清掉再来：git -C ${sh(repo)} worktree remove --force ${sh(holder)} && git -C ${sh(repo)} branch -D ${req.branch}`,
+        });
+      }
+      if (holder !== null) {
+        return fail({
+          kind: 'worktree',
+          what: `本地分支 ${req.branch} 正被另一个工作树检出着：${holder}`,
+          hint: '那不是呈折留下的临时 worktree，这个工具不动它。让那个工作树切到别的分支（或者收掉它）再来；要不这一折换一个 branch。',
+        });
+      }
+      if (!pushedBefore(repo, req.branch)) {
+        return fail({
+          kind: 'worktree',
+          what: `本地有分支 ${req.branch}，${remoteSays}，而且它不是这个工具推上去过的 —— 多半是上一次呈折崩在中途留下的残留`,
+          hint: `确认上面没有要留的提交，清掉再来：git -C ${sh(repo)} worktree prune && git -C ${sh(repo)} branch -D ${req.branch}`,
+        });
+      }
+      if (fetchFailed) {
+        return fail({
+          kind: 'worktree',
+          what: `本地有分支 ${req.branch}（以前呈成功过），但这次 git fetch 没成功，核实不了远端那条分支还在不在`,
+          hint: '本地分支没有动。网络通了原样重试：远端分支已经删掉的话会照常重呈。',
+        });
+      }
+      replaceLocal = true;
     }
     if (!refExists(repo, base)) {
       return fail({ kind: 'worktree', what: `拿不到基线 ${base}`, hint: '网络断了？分支基点是体例第 4 条，不能瞎切。' });
     }
 
     // mkdtemp 建的是空目录，`git worktree add` 接受空目录。
-    const wt = mkdtempSync(join(tmpdir(), 'zhupi-wt-'));
+    const wt = mkdtempSync(join(tmpdir(), WT_PREFIX));
     let pushed = false;
     try {
-      const added = tryGit(repo, ['worktree', 'add', wt, '-b', req.branch, base]);
+      // `-B` 只用在上面判成 ① 的时候：把以前呈过、远端已删的那条本地分支换成这次的。
+      const added = tryGit(repo, ['worktree', 'add', wt, replaceLocal ? '-B' : '-b', req.branch, base]);
       if (added === null) return fail({ kind: 'worktree', what: `git worktree add 失败（${wt}）` });
 
       const copied: string[] = [];
@@ -719,7 +775,7 @@ export async function stageFolder(
       await lint({ worktree: wt, branch: req.branch, copied });
 
       if (tryGit(wt, ['push', '-u', 'origin', req.branch]) === null) {
-        return fail({ kind: 'worktree', what: `git push 失败（分支 ${req.branch}）`, hint: '网络或权限。本地分支留着了，网络好了可以手推。' });
+        return fail({ kind: 'worktree', what: `git push 失败（分支 ${req.branch}）`, hint: '网络或权限。本地分支和临时 worktree 都已收掉，本地什么都没留下；通了之后原样重试。' });
       }
       pushed = true;
       return { worktree: wt, branch: req.branch, copied, headSha: git(wt, ['rev-parse', 'HEAD']), fetchFailed, resumed: false };
