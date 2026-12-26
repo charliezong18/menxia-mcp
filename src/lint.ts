@@ -77,10 +77,10 @@ function linksToSibling(firstLine: string, sibling: string): boolean {
  * 同一行里括号配不上对时，退回「到第一个 `)` 为止」（原来的认法，可以跨行）。
  * 目标里允许空格：文件名带空格的图要能认出来（见 `assetRefs` 里的说明）。
  */
-function linkTargets(text: string): string[] {
+function linkTargets(text: string, opener: RegExp = /\]\(/g): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/\]\(/g)) {
-    let i = (m.index ?? 0) + 2;
+  for (const m of text.matchAll(opener)) {
+    let i = (m.index ?? 0) + m[0].length;
     while (text[i] === ' ' || text[i] === '\t') i += 1;
     if (text[i] === '<') {
       const close = text.indexOf('>', i + 1);
@@ -197,12 +197,37 @@ export function assetRefs(md: string): string[] {
     if (ASSET_REF.test(r)) out.add(r);
   }
   // HTML <img src>（**刻意改进**：老脚本只认 markdown 语法，SPEC §5.2 记为改进 #4）
-  // 带引号的 src 取到配对的引号为止（文件名可以带空格）；不带引号的取到空白或 `>`。
-  // 认的是 `src` 这一个属性（前面得是空白），`data-src` 之类的不算。
-  for (const m of prose.matchAll(/<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"'\s>]+))/gi)) {
+  for (const m of prose.matchAll(IMG_SRC)) {
     const r = cleanRef(m[1] ?? m[2] ?? m[3] ?? '');
     if (ASSET_REF.test(r)) out.add(r);
   }
+  return [...out];
+}
+
+// `<img … src=…>`。带引号的 src 取到配对的引号为止（文件名可以带空格）；不带引号的取到空白或 `>`。
+// 认的是 `src` 这一个属性（前面得是空白），`data-src` 之类的不算。
+const IMG_SRC = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"'\s>]+))/gi;
+
+/** markdown 图片语法的开头：`![说明](`（说明里允许套一层方括号）。 */
+const IMAGE_OPEN = /!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(/g;
+
+/**
+ * 正文里**其余写法**的相对图片引用：`![…](chart.png)`、`![…](./img/x.png)`、`<img src="images/x.png">`。
+ * `assets/` 那一族不在这里（归 `assetRefs`，缺了是硬伤）。
+ *
+ * 只认图片（markdown 的 `![…](…)` 和 `<img>`），普通链接不算。带协议的地址（`https:` / `data:` …）、
+ * `//` 或 `/` 打头的路径、纯锚点都不是「相对文档的引用」，不取。
+ * 引用式图片（`![x][k]` 配 `[k]: …`）这里不取 —— 定义行分不出是图还是链接。
+ */
+export function otherImageRefs(md: string): string[] {
+  const prose = stripCode(md);
+  const out = new Set<string>();
+  const take = (raw: string): void => {
+    const r = cleanRef(raw);
+    if (r !== '' && !ASSET_REF.test(r) && !/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(r)) out.add(r);
+  };
+  for (const raw of linkTargets(prose, IMAGE_OPEN)) take(raw);
+  for (const m of prose.matchAll(IMG_SRC)) take(m[1] ?? m[2] ?? m[3] ?? '');
   return [...out];
 }
 
@@ -374,6 +399,33 @@ export function lint(snap: Snapshot): Finding[] {
     }
   }
   for (const ref of [...missing].sort()) push(4, 'hard', ref, `断图：${ref}`);
+
+  // ── 规则 4（警告档）：其余写法的相对图片引用（2026-12 补）──
+  // 规则 4 的本意是「文档里显示的每张图都得跟着进仓」，上面只查得到 `assets/` 打头的那一族。
+  // `![](chart.png)`、`./img/x.png`、`<img src="images/x.png">` 同样按文档所在目录解析去查。
+  // **只警告、不阻断**：open_folder 只会把图放进 `docs/assets/`，判成硬伤的话，一篇正文里的
+  // 相对图片路径是写给别处用的稿子（待发的 README 之类）就没有合规的办法呈上来了，
+  // 只能去改正文 —— 而「拦太死把人逼向绕过闸门」是这个项目自己记着的教训。
+  // 解析到 docs/ 与仓根 assets/ 之外的，快照里没有那一块的文件清单，照实说核实不了。
+  const loose = new Map<string, string>();
+  for (const f of snap.changed) {
+    const md = snap.files.get(f);
+    if (md === undefined) continue;
+    const baseDir = f.includes('/') ? f.slice(0, f.lastIndexOf('/') + 1) : '';
+    for (const ref of otherImageRefs(md)) {
+      const resolved = normalizePath(baseDir + ref);
+      if (!snap.assets.has(resolved) && !loose.has(resolved)) loose.set(resolved, ref);
+    }
+  }
+  const HOW = '图走 open_folder 的 assets 参数（落在 docs/assets/ 下），正文按 assets/ 打头引用';
+  for (const resolved of [...loose.keys()].sort()) {
+    const ref = loose.get(resolved)!;
+    const shown = resolved.replace(/^docs\//, '');
+    const indexed = resolved.startsWith('docs/') || resolved.startsWith('assets/');
+    push(4, 'warn', shown, indexed
+      ? `图可能是断的：正文引用 ${ref}，按文档所在目录解析到 ${resolved}，仓里没有这个文件（不阻断）。${HOW}`
+      : `图片引用 ${ref} 解析到 ${resolved}，在 docs/ 与仓根 assets/ 之外，这里核实不了它在不在仓里（不阻断）。${HOW}`);
+  }
 
   // ── 规则 8：PR body 五段（按**标题**匹配；缺项只警告）──
   // 老脚本用 `grep -q "$sec"`，段名出现在 body 任何位置即算过（需求 R6）。

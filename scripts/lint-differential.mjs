@@ -142,6 +142,10 @@ const IMPROVEMENTS = [
     why: '规则2 写法差异现在报警告（老脚本没有警告这一档）',
   },
   {
+    dir: 'new', match: (k) => k.startsWith('4:warn:'),
+    why: '规则4 其余写法的相对图片引用（不以 assets/ 打头）查不到文件时报警告（2026-12 补；老脚本只认 assets/ 打头，也没有警告这一档）',
+  },
+  {
     dir: 'old', label: '规则4 inline code 里的假断图', match: (k) => k.startsWith('4:'),
     why: '规则4 扫图前先剥代码跨度（SPEC §5.1；老脚本把正文里的字面量例子报成断图——SPEC 自己第一次呈折就被它拦下）',
   },

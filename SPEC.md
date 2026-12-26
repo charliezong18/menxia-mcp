@@ -403,6 +403,20 @@ These three items **don't matter anymore** — round three of reading menxia sou
 
    When the parentheses on a line do not balance, the old reading is used. On the real corpus (every document on the folder repo's main) the findings are identical before and after.
 
+**A sixth item added 2026-12 (Rule 4 gains a warning tier: relative image references written any other way):**
+
+6. Rule 4 exists so that "every image the document shows ships with it", yet its hard tier only sees references that start with `assets/` (with `./` or `../` prefixes). Forms such as `![](chart.png)`, `![](./img/x.png)` and `<img src="images/x.png">` were not checked at all, so a folder could go up without its image. They are now resolved against the document's own directory in the same way:
+
+   | Case | Result |
+   |---|---|
+   | The resolved file is in the repo | Nothing reported |
+   | Resolves inside `docs/` or the root `assets/`, and the file is not in the repo | **Warning** (does not block), stating the reference as written, where it resolves to, and how to write it |
+   | Resolves outside those two places | Warning that says plainly "cannot be verified here" (the snapshot only indexes those two) |
+
+   **Why a warning and not a hard error:** `open_folder` can only place images under `docs/assets/`. As a hard error, a draft whose relative image paths are meant for somewhere else (a README drafted for another repo, say) would have no compliant way to be submitted short of rewriting its body; "blocking too strictly pushes people to bypass the gate" is a lesson this project has on record, so a newly added check starts as a warning. A missing `assets/`-prefixed image remains a hard error, unchanged.
+
+   Scope: images only (markdown `![…](…)` and `<img>`), ordinary links are not included; addresses with a scheme, paths starting with `//` or `/`, and bare anchors are not checked; reference-style images (`![x][k]` with `[k]: …`) are checked only when the target starts with `assets/` (as before).
+
 **Rule 5 empirical data** (all 27 bilingual pairs): False positive rate **0/27**, but discriminative power is also near 0 —
 The median requires 40% missing translation to alarm, 6 pieces missing 95% don't even report, and structurally it cannot see monolingual documents (25 out of 29 monolingual slugs are "Chinese lying in the English slot"). The threshold doesn't need to change (0 false positives, running as a warn has no cost), but **don't document it as "insurance for language direction"** — currently it can only catch "the entire piece wasn't translated a single word".
 
