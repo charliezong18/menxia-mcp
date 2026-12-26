@@ -823,6 +823,35 @@ describe('本地有分支、远端没有：来路分开认，说的话和给的�
     }
   }, 30_000);
 
+  it('没推上去、而分支在这期间被别处改过 —— 不把它指回去，别处写进来的提交还在，照实报', async () => {
+    const { repo, origin, scratch } = fakeReviewRepo();
+    const src = mkScratch();
+    const opts = { reviewPath: repo, lockPath: join(src, 'l.lock') };
+    try {
+      const handTip = await pushedThenHandCommit(repo, origin, scratch, src, opts);
+
+      writeFileSync(join(src, 'plan.md'), 'v2\n');
+      // 这次呈到一半（提交之后、推之前），别处把这条分支指到了另一个提交
+      let moved = '';
+      const e = await stageFolder({ docs: [join(src, 'plan.md')], branch: 'plan', message: 'v2' }, async () => {
+        moved = git(repo, ['commit-tree', `${handTip}^{tree}`, '-p', handTip, '-m', '别处写进来的一笔']);
+        git(repo, ['update-ref', 'refs/heads/plan', moved]);
+        throw new Error('体例不合格');
+      }, opts).catch((x: unknown) => x);
+      const msg = String((e as Error).message);
+      expect(moved).not.toBe('');
+      expect(git(repo, ['rev-parse', 'plan'])).toBe(moved);
+      expect(msg).toContain('分支 plan');
+      expect(msg).not.toContain('放回了');
+      expect(msg).toContain('refs/menxia/replaced/plan/');
+      expect(refsHolding(repo, handTip)).toContain(`refs/menxia/replaced/plan/${handTip}`);
+      expect(git(repo, ['worktree', 'list'])).not.toContain('zhupi-wt-');
+      expect(() => git(origin, ['rev-parse', '--verify', 'plan'])).toThrow();
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('旧版本另存不下来 —— 不换，本地分支原样，照实报', async () => {
     const { repo, origin, scratch } = fakeReviewRepo();
     const src = mkScratch();

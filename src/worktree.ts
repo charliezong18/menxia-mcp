@@ -297,10 +297,15 @@ function keepOldTip(repo: string, branch: string): string | null {
 /**
  * 没换成（或换了之后没推上去）：分支名指回旧提交，上游记录也写回原样 —— 下次照旧认得它是呈过的那条。
  * 上游记录里被 `-B` 改掉的只有 merge 那一项（改成了基线那条分支；remote 仍是 origin），写回它就够了。
+ *
+ * 指回去只在分支名还指着**这次自己指过去的那个提交**（`setTip`）时才做（带旧值的 `update-ref`，
+ * 对不上 git 就不动）：这期间别处把它指到了别的提交的话，那是别人的东西，不盖掉。
+ * 返回分支名现在是不是指着旧提交。
  */
-function putBack(repo: string, branch: string, sha: string): void {
-  tryGit(repo, ['update-ref', `refs/heads/${branch}`, sha]);
+function putBack(repo: string, branch: string, sha: string, setTip: string | null): boolean {
+  if (setTip !== null) tryGit(repo, ['update-ref', `refs/heads/${branch}`, sha, setTip]);
   tryGit(repo, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+  return tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]) === sha;
 }
 
 export interface StageRequest {
@@ -777,6 +782,8 @@ export async function stageFolder(
     // mkdtemp 建的是空目录，`git worktree add` 接受空目录。
     const wt = mkdtempSync(join(tmpdir(), WT_PREFIX));
     let pushed = false;
+    // 这次把分支名指到了哪个提交：`-B` 先指到基线，提交之后是新提交。没推上去要放回时只认它（`putBack()`）。
+    let setTip = oldTip !== null ? tryGit(repo, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) : null;
     try {
       // `-B` 只用在上面判成 ① 的时候：把以前呈过、远端已删的那条本地分支换成这次的。
       const added = tryGit(repo, ['worktree', 'add', wt, oldTip !== null ? '-B' : '-b', req.branch, base]);
@@ -813,6 +820,7 @@ export async function stageFolder(
       if (tryGit(wt, ['commit', '-m', req.message]) === null) {
         return fail({ kind: 'worktree', what: 'git commit 失败', hint: '多半是没有可提交的改动，或者 git 身份没配。' });
       }
+      if (oldTip !== null) setTip = tryGit(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']) ?? setTip;
 
       // ── 闸门在这儿。过不去就什么都不推。 ──
       await lint({ worktree: wt, branch: req.branch, copied });
@@ -841,11 +849,22 @@ export async function stageFolder(
       // 本地分支留着，后面出 v2 还要往它上面推。
       // 没推上去：这次新开的分支删掉；换掉旧分支的那条路不删，把旧分支放回原样 ——
       // 不管停在哪一步（换的那一步没成、体例没过、push 没通），原来那条分支都还是原来那条。
+      // 唯一不放回的情形：这期间别处改过这条分支（`putBack()` 核对得出来）—— 不盖，照实报。
       tryGit(repo, ['worktree', 'remove', '--force', wt]);
       rmSync(wt, { recursive: true, force: true });
       if (!pushed) {
-        if (oldTip !== null) putBack(repo, req.branch, oldTip);
-        else tryGit(repo, ['branch', '-D', req.branch]);
+        if (oldTip === null) tryGit(repo, ['branch', '-D', req.branch]);
+        else if (!putBack(repo, req.branch, oldTip, setTip)) {
+          // 没放回去就照实说。这句会顶替正在往外传的那个失败 —— 那个原因原样重试时会照常再报。
+          fail({
+            kind: 'worktree',
+            what: `这次没推上去，本地分支 ${req.branch} 也没有放回这次动手之前的样子`,
+            hint: `指回去之前核对过：分支名已经不指着这次留下的提交了，多半是这期间别处改过它 —— 那是别处写进来的东西，没有去盖。` +
+              `这次动手之前的版本（提交 ${oldTip.slice(0, 12)}）没有丢，另存在 ${REPLACED_PREFIX}${req.branch}/ 下。` +
+              `查看：git -C ${sh(repo)} for-each-ref ${sh(`${REPLACED_PREFIX}${req.branch}/`)}\n` +
+              '先看看那条分支现在是什么，再原样重试：这次没推上去的原因到时会照常报出来。',
+          });
+        }
       }
     }
   }, opts);
