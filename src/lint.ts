@@ -60,10 +60,28 @@ const ZH_HEAD = (slug: string) => `[English](${slug}.md) · **中文**`;
  * （menxia 的 `link.js` 解析相对链接时也会吃掉 `./`。）
  */
 function linksToSibling(firstLine: string, sibling: string): boolean {
-  // 目标按 GitHub 认的写法取（`linkTargets`）再收拾（`cleanRef`）：百分号转义、尖括号包着的目标、
-  // 文件名里成对的圆括号，在 GitHub 上都点得到对面，所以都算「点得到」。
-  for (const raw of linkTargets(firstLine)) {
-    if (cleanRef(raw).replace(/^\.\//, '') === sibling) return true;
+  // 百分号转义、尖括号包着的目标、文件名里成对的圆括号，在 GitHub 上都点得到对面，所以都算「点得到」。
+  // 放宽的只有这三样，别的照旧逐字比（查询串、锚点都不剥）。
+  const same = (target: string): boolean => {
+    let r = target.replace(/\\([()])/g, '$1');
+    try {
+      r = decodeURIComponent(r);
+    } catch {
+      /* 不是合法转义就按原样 */
+    }
+    return r.replace(/^\.\//, '') === sibling;
+  };
+  // 哪儿算一个链接的开头，照旧按原来的认法找：写完整的 `[文字](…)`，一个接一个、互不重叠。
+  for (const m of firstLine.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
+    const here = firstLine.slice(m.index ?? 0);
+    // 尖括号写法：`<…>` 要成对，后面只能再跟 title，然后就是收尾的 `)`。尖括号里的空白是文件名的一部分，不剥。
+    const angle = /^\[[^\]]*\]\([ \t]*<([^<>]*)>(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)/.exec(here);
+    if (angle !== null && same(angle[1]!)) return true;
+    // 不带尖括号的：先按原来的认法（到第一个 `)` 为止），再按 `linkTargets` 的认法（圆括号成对的算文件名的
+    // 一部分）。title 剥掉；尖括号不剥 —— 只写了半边的 `<`、`>` 留在目标里，自然比不上。
+    for (const raw of [m[1]!, ...linkTargets(here, /^\[[^\]]*\]\(/g)]) {
+      if (same(raw.replace(/\s+["'].*$/, '').trim())) return true;
+    }
   }
   return false;
 }
@@ -197,16 +215,40 @@ export function assetRefs(md: string): string[] {
     if (ASSET_REF.test(r)) out.add(r);
   }
   // HTML <img src>（**刻意改进**：老脚本只认 markdown 语法，SPEC §5.2 记为改进 #4）
-  for (const m of prose.matchAll(IMG_SRC)) {
-    const r = cleanRef(m[1] ?? m[2] ?? m[3] ?? '');
+  for (const src of imgSrcs(prose)) {
+    const r = cleanRef(src);
     if (ASSET_REF.test(r)) out.add(r);
   }
   return [...out];
 }
 
-// `<img … src=…>`。带引号的 src 取到配对的引号为止（文件名可以带空格）；不带引号的取到空白或 `>`。
-// 认的是 `src` 这一个属性（前面得是空白），`data-src` 之类的不算。
-const IMG_SRC = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"'\s>]+))/gi;
+// `src=值`。带引号的取到配对的引号为止（文件名可以带空格）；不带引号的取到空白或 `>`
+// （只有开头的引号、后面再没有配对的，也按不带引号取）。
+// 认的是 `src` 这一个属性：它前面可以是空白、`/`、上一个属性收尾的引号（属性之间不留空白也还是 src），
+// 但不能是属性名的一部分 —— `data-src` 之类的不算。
+const SRC_ATTR = String.raw`(?<![\w:.-])src\s*=\s*(?:"([^"]*)"|'([^']*)'|["']?([^"'\s>]+))`;
+// 走到 src 之前，别的属性的引号值整段跳过（里面出现 `src=` 字样不算）。每个字符只有一种走法，不回头重试。
+// （`y`：只从指定的那个 `<img` 起头认，认不出不往后找 —— 没有 src 的标签不能认到后面别的标签上去。）
+const IMG_SRC = new RegExp(String.raw`<img\b(?:[^>"']|"[^">]*"|'[^'>]*')*?` + SRC_ATTR, 'iy');
+// 上面那样认不出 src 的标签（引号在标签里配不上对，或者 `src=` 只出现在引号值里），
+// 退回原来的认法：`>` 之前第一处 `src=`。
+const IMG_SRC_LOOSE = new RegExp(String.raw`<img\b[^>]*?` + SRC_ATTR, 'iy');
+
+/** 一段文字里每个 `<img>` 标签的 src 值（原文，未收拾）。 */
+function imgSrcs(text: string): string[] {
+  const out: string[] = [];
+  for (const tag of text.matchAll(/<img\b/gi)) {
+    for (const re of [IMG_SRC, IMG_SRC_LOOSE]) {
+      re.lastIndex = tag.index ?? 0;
+      const m = re.exec(text);
+      if (m !== null) {
+        out.push(m[1] ?? m[2] ?? m[3] ?? '');
+        break;
+      }
+    }
+  }
+  return out;
+}
 
 /** markdown 图片语法的开头：`![说明](`（说明里允许套一层方括号）。 */
 const IMAGE_OPEN = /!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(/g;
@@ -227,7 +269,7 @@ export function otherImageRefs(md: string): string[] {
     if (r !== '' && !ASSET_REF.test(r) && !/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(r)) out.add(r);
   };
   for (const raw of linkTargets(prose, IMAGE_OPEN)) take(raw);
-  for (const m of prose.matchAll(IMG_SRC)) take(m[1] ?? m[2] ?? m[3] ?? '');
+  for (const src of imgSrcs(prose)) take(src);
   return [...out];
 }
 

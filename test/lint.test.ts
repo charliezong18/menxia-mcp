@@ -113,6 +113,51 @@ describe('规则 2 · 互链头「点得到对面」（第三轮评审后按 men
     const files = new Map([['docs/a.md', '**English** · [中文](%62.zh-CN.md)'], ['docs/a.zh-CN.md', ZH('a')]]);
     expect(lint(snap({ files })).some((x) => x.rule === 2 && x.severity === 'hard')).toBe(true);
   });
+
+  // 「点得到」认的是一个写完整的链接：`[文字](目标)`，尖括号要成对。写残了的在 GitHub 上点不到对面，照旧硬伤。
+  const hard2 = (zhHead: string): boolean => {
+    const files = new Map([['docs/a.md', EN('a')], ['docs/a.zh-CN.md', `${zhHead}\n\n这里全是中文正文，占比足够高。`]]);
+    return lint(snap({ files })).some((x) => x.rule === 2 && x.severity === 'hard');
+  };
+
+  it('尖括号只有右半边 `(a.md>)` → 不是指向对面的链接，照旧硬伤', () => {
+    expect(hard2('[English](a.md>) · **中文**')).toBe(true);
+  });
+
+  it('尖括号只有左半边 `(<a.md)` → 照旧硬伤', () => {
+    expect(hard2('[English](<a.md) · **中文**')).toBe(true);
+  });
+
+  it('链接文字少了开头的 `[` → 不是链接，照旧硬伤', () => {
+    expect(hard2('English](a.md) · **中文**')).toBe(true);
+  });
+
+  it('成对的尖括号后面还粘着别的字 `(<a.md>x)` → 不是链接，照旧硬伤', () => {
+    expect(hard2('[English](<a.md>x) · **中文**')).toBe(true);
+  });
+
+  it('尖括号里文件名前后多了空格 `(< a.md >)` → 指的不是对面那个文件，照旧硬伤', () => {
+    expect(hard2('[English](< a.md >) · **中文**')).toBe(true);
+  });
+
+  it('指向对面的链接整个套在另一个没写完的链接里 `[English]([](a.md)` → 照旧硬伤', () => {
+    expect(hard2('[English]([](a.md) · **中文**')).toBe(true);
+  });
+
+  it('文件名后面带查询串 `(a.md?plain=1)` → 照旧硬伤（没登记成放宽的写法）', () => {
+    expect(hard2('[English](a.md?plain=1) · **中文**')).toBe(true);
+  });
+
+  it('对照：原来就认的写法一样没少 —— 文件名里只有半边圆括号的照旧算点得到', () => {
+    const files = new Map([['docs/p(2.md', EN('p(2')], ['docs/p(2.zh-CN.md', '[English](p(2.md) · x) · **中文**\n\n这里全是中文正文，占比足够高。']]);
+    expect(lint(snap({ files })).some((x) => x.rule === 2 && x.severity === 'hard')).toBe(false);
+  });
+
+  it('对照：成对的尖括号、带 title 的照常算点得到', () => {
+    expect(hard2('[English](<a.md>) · **中文**')).toBe(false);
+    expect(hard2('[English](<a.md> "English") · **中文**')).toBe(false);
+    expect(hard2('[English](a.md "English") · **中文**')).toBe(false);
+  });
 });
 
 describe('规则 3 · .payload 例外 + 勿复制横幅', () => {
@@ -259,6 +304,32 @@ describe('规则 4 · 断图', () => {
     expect(lint(snap({ files }))).toContainEqual(
       { rule: 4, severity: 'hard', subject: 'assets/shot(1).png', message: '断图：assets/shot(1).png' },
     );
+  });
+
+  // `<img>` 认的是 `src` 这个属性本身：属性之间不留空白、用 `/` 隔开都还是 src；
+  // 别的属性的引号值里出现 `src=` 字样不算；`data-src` 不是 src。
+  it('<img> 属性之间没留空白（`alt="x"src=…`）、图不在 → 照旧硬伤', () => {
+    expect(with4('<p align="center"><img alt="x"src="assets/gone.png"></p>', [])).toContain(4);
+  });
+
+  it('<img> 用 `/` 隔开属性（`<img/src=…>`）、图不在 → 照旧硬伤', () => {
+    expect(with4('<div><img/src="assets/gone.png"></div>', [])).toContain(4);
+  });
+
+  it('<img> 前一个属性的引号值里有 `src=` 字样 → 认的是真正的 src 属性', () => {
+    expect(assetRefs('<img title="see src=assets/real.png" src="assets/gone.png">')).toEqual(['assets/gone.png']);
+    expect(with4('<img title="see src=assets/real.png" src="assets/gone.png">', ['docs/assets/real.png'])).toContain(4);
+    expect(with4('<img src="assets/real.png" title="x src=assets/gone.png">', ['docs/assets/real.png'])).not.toContain(4);
+  });
+
+  it('<img> 的 `data-src` 不是 src：只认 src 属性指的那张图', () => {
+    expect(assetRefs('<img data-src="assets/lazy.png" src="assets/shown.png">')).toEqual(['assets/shown.png']);
+  });
+
+  it('<img> 里引号没配上对 → 退回原来的认法，断图照报', () => {
+    expect(with4('<img alt=it\'s src="assets/gone.png">', [])).toContain(4);
+    expect(with4('<img title="see src=assets/gone.png">', [])).toContain(4);
+    expect(with4('<img src="assets/gone.png>', [])).toContain(4);
   });
 
   it('对照：同一行两张图各认各的，不串成一个目标', () => {
