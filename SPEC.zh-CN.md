@@ -151,7 +151,7 @@ folders: [{
 
 **`answered` 由服务端算，不返回原始列表让模型自己判。** 「没有我方 reply 的 inline 批注 = 未处理」这个判断现在靠模型每次重新推，是最容易漏的一步。Charlie 在会话区整条列意见（不划行）也算批注，所以 `conversation` 同样带 `answered`。
 
-**他在会话区写的话读得全。** `conversation[].body` 里凡是要照着办的话一律给全文：还没处理（`pending`）的判、门下因为锚不到行而并入判的涂归（`fromDesk`）从不截断 —— 后者是好几条涂归并成的一条，一截就整条整条地丢。只有**已经记过已处理**的超长判默认只给前 600 字（省 context），而且截断必须是明着的：那一条带 `bodyTruncated: true` 和原文字数 `bodyLength`，输出顶层另附一句 `bodyTruncatedNote`，说明是哪几折、怎么拿全文。传 `full: true` 时会话区一条都不截。已知缺口（另案）：他在 GitHub 网页上提交 review 时写的小结（不是从门下发出的），这个工具目前不返回。
+**他在会话区写的话读得全。** `conversation[].body` 里凡是要照着办的话一律给全文：还没处理（`pending`）的判、门下因为锚不到行而并入判的涂归（`fromDesk`）从不截断 —— 后者是好几条涂归并成的一条，一截就整条整条地丢。只有**已经记过已处理**的超长判默认只给前 600 字（省 context），而且截断必须是明着的：那一条带 `bodyTruncated: true` 和原文字数 `bodyLength`，输出顶层另附一句 `bodyTruncatedNote`，说明是哪几折、怎么拿全文。传 `full: true` 时会话区一条都不截。他在 GitHub 网页上提交 review 时写的小结（「Review changes」那一栏，不是从门下发出的）只存在于 review 的正文里，同样进 `conversation`（2026-12 补）：原话一字不改，带 `fromReview: true`，`id` 是那条 review 的 id；已处理记录和上面的截断规矩与会话区的判一视同仁。不带他的话的 review 不算：正文为空的、阅读台的固定正文「门下 · N 条」、还没提交的草稿。GitHub 的 review 没有「最后修改时间」，所以他事后改这段小结不会让已处理的记录失效。
 
 ### 3.6 `reply_comment` — 回话
 

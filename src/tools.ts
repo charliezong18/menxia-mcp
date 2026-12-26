@@ -48,7 +48,8 @@ export const TOOLS = [
       '`fromDesk=true` **确定**是他从门下说的。**两个都 false 表示判不了**' +
       '（他从 GitHub 网页在串里回话，与 agent 回话在 API 里完全同形）\n' +
       '· conversation —— 会话区判。`answered` 是 handled / pending 两值，**取自本地已处理记录，不是推断**；' +
-      'fromDesk=true 的是 menxia 因为锚不到行而并入判的涂归\n' +
+      'fromDesk=true 的是 menxia 因为锚不到行而并入判的涂归；' +
+      'fromReview=true 的是他在 GitHub 网页上提交 review 时写的小结（原话，id 是那条 review 的 id），和别的判一样处理\n' +
       '· conversation[].body —— **要照着办的话一律是全文**：`pending` 的判、`fromDesk=true` 的判从不截断。' +
       `只有已经记过 handled 的超长判默认只给前 ${BODY_CAP} 字，并且明着标出来：` +
       '`bodyTruncated: true` = 这条 body 不是全文，`bodyLength` = 原文字数，' +

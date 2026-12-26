@@ -47,6 +47,9 @@ export interface RawReview {
   id: number;
   body?: string | null;
   submitted_at?: string | null;
+  /** `PENDING` = 还没提交的草稿；其余状态都是提交过的 */
+  state?: string | null;
+  user?: { login?: string } | null;
 }
 
 export interface RawInlineComment {
@@ -125,6 +128,8 @@ export interface ConversationItem {
   createdAt: string;
   /** true = 确定是他发的（menxia 降级并入判的涂归） */
   fromDesk?: boolean;
+  /** true = 这条是 GitHub 网页上提交 review 时写的小结（`id` 是 review 的 id），不是会话区的 comment */
+  fromReview?: boolean;
   /** handled = 我方记过已处理；pending = 要处理。不再是推断。 */
   answered: ConversationVerdict;
   /** 服务端最后修改时间，`mark_handled` 要拿它记水位 */
@@ -206,6 +211,28 @@ export function deskFallbackNotes(reviews: RawReview[]): RawIssueComment[] {
       created_at: r.submitted_at ?? '',
       user: null,
     }));
+}
+
+/** 阅读台给一批 inline 批注配的固定正文：整条只有这一句（新旧两种写法），里面没有他的话。 */
+export const DESK_COUNT_BODY = /^\s*(?:门下|御笔朱批)\s*·\s*\d+\s*条\s*$/;
+
+/**
+ * 他在 GitHub 网页上提交 review 时写的小结（「Review changes」那一栏，不是从门下发出的）。
+ * 这段话只存在于 review 的正文里 —— inline 批注和会话区两个接口都不带它，
+ * 所以和降级涂归一样从 reviews 里捞出来，按判处理：原话一字不改。
+ *
+ * 不带他的话的 review 不算：正文为空（GitHub 给每次回话自动建的）、阅读台的固定正文
+ * （`DESK_COUNT_BODY`）、还没提交的草稿（`PENDING`）。降级涂归归 `deskFallbackNotes`，这里不重复取。
+ * 正文只是以「门下」开头、但不是那句固定正文的，是他的话，照取。
+ * 作者判不了（与会话区的判同理，共用账号），所以不标 fromDesk。
+ */
+export function reviewSummaryNotes(reviews: RawReview[]): RawIssueComment[] {
+  return reviews
+    .filter((r) => {
+      const body = r.body ?? '';
+      return body.trim() !== '' && r.state !== 'PENDING' && !DESK_FALLBACK_MARK.test(body) && !DESK_COUNT_BODY.test(body);
+    })
+    .map((r) => ({ id: r.id, body: r.body ?? '', created_at: r.submitted_at ?? '', user: r.user ?? null }));
 }
 
 /**
@@ -380,12 +407,13 @@ export function classifyConversation(
   items: RawIssueComment[],
   deskNotes: RawIssueComment[] = [],
   handled: Set<number> = new Set(),
+  reviewNotes: RawIssueComment[] = [],
 ): ConversationItem[] {
   const deskIds = new Set(deskNotes.map((d) => d.id));
   // 续读标记不是判：阅读台自动写、反复 PATCH，不剔掉就变成清不掉的假待办（见 READSTATE_MARK）。
-  // deskNotes 出自 review body，永远不是 readstate（那只走会话区），故只需滤 items。
+  // deskNotes / reviewNotes 出自 review body，永远不是 readstate（那只走会话区），故只需滤 items。
   const kept = items.filter((c) => !isReadStateBody(c.body ?? ''));
-  return [...kept, ...deskNotes]
+  return [...kept, ...reviewNotes, ...deskNotes]
     .sort((a, b) => a.created_at.localeCompare(b.created_at))
     .map((c) => ({
       id: c.id,
@@ -393,6 +421,8 @@ export function classifyConversation(
       author: c.user?.login ?? null,
       createdAt: c.created_at,
       fromDesk: deskIds.has(c.id),
+      // GitHub 网页上提交 review 时写的小结（见 reviewSummaryNotes）。只在是的时候带这个字段。
+      ...(reviewNotes.includes(c) ? { fromReview: true } : {}),
       updatedAt: c.updated_at ?? c.created_at,
       // **不再看位置。** 记过（且他之后没改过）就是 handled，否则 pending。
       answered: handled.has(c.id) ? 'handled' : 'pending',

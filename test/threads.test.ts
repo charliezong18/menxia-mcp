@@ -15,6 +15,7 @@ import {
   quoteFromHunk,
   attentionOf,
   deskFallbackNotes,
+  reviewSummaryNotes,
   preview,
   type RawInlineComment,
   type RawIssueComment,
@@ -408,6 +409,54 @@ describe('判的 answered 改用本地记录（review#29）', () => {
 
   it('counts 里已经没有 hasFollowUp（它数的是坏掉的推断的产物）', () => {
     expect(countsOf([], classifyConversation(three))).not.toHaveProperty('hasFollowUp');
+  });
+});
+
+// 他在 GitHub 网页上提交 review 时写的小结（不是从门下发出的）只存在于 review 的正文里。
+// 这段话也是他的话：要进会话区、原话不改、和别的判一样等着处理。
+describe('GitHub 网页上提交 review 时写的小结：进会话区，一个字不改', () => {
+  const AT = '2026-12-25T09:00:00Z';
+  const SUMMARY = '整体可以，但第三节的预算数字不对，改完再给我看。';
+  const web = (id: number, body: string, extra: Partial<RawReview> = {}): RawReview =>
+    ({ id, body, submitted_at: AT, state: 'COMMENTED', user: { login: 'o' }, ...extra });
+
+  it('小结 → 一条 pending 的判，正文是原话，标 fromReview', () => {
+    const notes = reviewSummaryNotes([web(501, SUMMARY)]);
+    const conv = classifyConversation([], [], new Set(), notes);
+    expect(conv).toHaveLength(1);
+    expect(conv[0]).toMatchObject({ id: 501, body: SUMMARY, author: 'o', createdAt: AT, answered: 'pending', fromReview: true, fromDesk: false });
+    expect(countsOf([], conv).needsReply).toBe(1);
+    expect(attentionOf([], conv)[0]).toMatchObject({ kind: 'conversation', id: 501, why: 'no-reply', preview: SUMMARY });
+  });
+
+  it('记过已处理 → handled；会话区原有的判不带 fromReview', () => {
+    const notes = reviewSummaryNotes([web(501, SUMMARY)]);
+    const issue: RawIssueComment = { id: 7, body: '另一条判', created_at: '2026-12-25T08:00:00Z', user: { login: 'o' } };
+    const conv = classifyConversation([issue], [], new Set([501]), notes);
+    expect(conv.map((c) => [c.id, c.answered, c.fromReview === true])).toEqual([[7, 'pending', false], [501, 'handled', true]]);
+  });
+
+  it('不带他的话的 review 不变成判：空正文、阅读台的固定正文（新旧两种写法）、还没提交的草稿', () => {
+    expect(reviewSummaryNotes([
+      web(1, ''),
+      { id: 2, body: null, submitted_at: AT },
+      web(3, '门下 · 3 条'),
+      web(4, '御笔朱批 · 2 条'),
+      web(5, '写到一半的草稿', { state: 'PENDING', submitted_at: null }),
+    ])).toEqual([]);
+    // 真实数据：#17 的三条 review（两条空、一条固定正文）一条都不是小结
+    expect(reviewSummaryNotes(pr17Reviews)).toEqual([]);
+  });
+
+  it('阅读台并入判的降级涂归只走原来那条路，不出现两次', () => {
+    const fallback = web(9001, '以下涂归锚定不到可批注行（或写于旧版本），并入判：\n\n这段结论我不同意');
+    expect(reviewSummaryNotes([fallback])).toEqual([]);
+    expect(deskFallbackNotes([fallback])).toHaveLength(1);
+  });
+
+  it('正文只是以「门下」开头、不是那句固定正文 → 是他的话，照样进来', () => {
+    const body = '门下这一版的结论我不同意，理由写在第二节旁边了。';
+    expect(reviewSummaryNotes([web(502, body)]).map((n) => n.body)).toEqual([body]);
   });
 });
 

@@ -14,6 +14,7 @@ import {
   classifyConversation,
   countsOf,
   deskFallbackNotes,
+  reviewSummaryNotes,
   conversationEntriesOf,
   preview,
   type AttentionItem,
@@ -137,8 +138,11 @@ async function hydrate(ref: RepoRef, pull: RawPull, store: ProcessedStore, opts:
   // 把 menxia 降级塞进 review body 的涂归一并捞出来——否则那批话在输出里根本不存在。
   // 第三个参数是本地「已处理」记录：判的 answered 不再靠位置推断（review#29）。
   const deskNotes = deskFallbackNotes(reviews);
-  const entries = conversationEntriesOf([...issueComments, ...deskNotes]);
-  const conversation = classifyConversation(issueComments, deskNotes, handledIds(store, pull.number, entries))
+  // 他在 GitHub 网页上提交 review 时写的小结只存在于 review 正文里 —— 同样捞进会话区，
+  // 已处理记录和下面的截断规矩都和会话区的判一视同仁。
+  const reviewNotes = reviewSummaryNotes(reviews);
+  const entries = conversationEntriesOf([...issueComments, ...reviewNotes, ...deskNotes]);
+  const conversation = classifyConversation(issueComments, deskNotes, handledIds(store, pull.number, entries), reviewNotes)
     .map((c) => capBody(c, opts.full === true));
   return {
     ok: true,
