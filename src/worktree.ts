@@ -268,6 +268,8 @@ function holderOf(repo: string, branch: string): string | null {
 /**
  * 这条本地分支是不是**这个工具推上去过的**。凭据是 git 自己记的上游：呈折用 `push -u origin <分支>`，
  * 推成功了 git 才把上游记成 origin 上的同名分支；刚从基线切出来、还没推的分支，上游记的是基线。
+ * 认的只是这条上游记录：手工 `git checkout` 一条远端分支、手工 `push -u` 也会记成一样的，
+ * 所以分支上可能有这个工具没推过的提交 —— 换掉它之前旧提交一律先另存（`keepOldTip()`）。
  */
 const pushedBefore = (repo: string, branch: string): boolean =>
   tryGit(repo, ['config', '--get', `branch.${branch}.remote`]) === 'origin' &&
@@ -275,6 +277,31 @@ const pushedBefore = (repo: string, branch: string): boolean =>
 
 /** 提示里的命令是让人原样粘去跑的：路径、分支名里有空格、& 之类的字符就加单引号。 */
 const sh = (p: string): string => (/^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+
+/** 换掉旧的本地分支之前，它指着的提交另存在这个前缀下：`<前缀><分支>/<提交>`。只存不删。 */
+const REPLACED_PREFIX = 'refs/menxia/replaced/';
+
+/**
+ * 把旧的本地分支此刻指着的提交另存到一个专门的引用下，返回那个提交；读不到、存不下返回 null。
+ *
+ * 为什么要存：那条分支上可能有别处都没有的提交 —— 呈完之后手上又提交过没推；或者上游记录
+ * 是别的途径记下的（手工 `git checkout` 远端分支、手工 `push -u`），分支上的东西这个工具并不知道。
+ * 换掉之后旧提交就只挂在这个引用上了，所以必须先存成、再换。
+ */
+function keepOldTip(repo: string, branch: string): string | null {
+  const sha = tryGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+  if (sha === null || sha === '') return null;
+  return tryGit(repo, ['update-ref', `${REPLACED_PREFIX}${branch}/${sha}`, sha]) === null ? null : sha;
+}
+
+/**
+ * 没换成（或换了之后没推上去）：分支名指回旧提交，上游记录也写回原样 —— 下次照旧认得它是呈过的那条。
+ * 上游记录里被 `-B` 改掉的只有 merge 那一项（改成了基线那条分支；remote 仍是 origin），写回它就够了。
+ */
+function putBack(repo: string, branch: string, sha: string): void {
+  tryGit(repo, ['update-ref', `refs/heads/${branch}`, sha]);
+  tryGit(repo, ['config', `branch.${branch}.merge`, `refs/heads/${branch}`]);
+}
 
 export interface StageRequest {
   /** 本机绝对路径，双语一对都要给。 */
@@ -322,6 +349,11 @@ export interface StageResult extends Staged {
    * 逐字节相同 —— 什么都没再推，直接交给调用方去建折 / 认领已有的折。
    */
   resumed: boolean;
+  /**
+   * 这次把以前呈过的旧本地分支换掉了，而旧分支上的提交不在远端主干里：一句给人看的话，
+   * 说旧版本另存在哪儿、怎么看。没换、或者旧提交本来就在主干里，就没有这个字段。
+   */
+  replacedNote?: string;
 }
 
 export interface StageOpts extends LockOpts {
@@ -656,7 +688,8 @@ export async function stageFolder(
     // 「本地有、远端没有」有三种来路，各说各的（2026-12 补；上一版把三种都说成「崩溃残留」）：
     //   ① 这条分支以前呈成功过（成功后本地分支是留着的），后来折关了、远端分支删了 ——
     //      同名重呈是正当的（#74）。认它的凭据见 `pushedBefore()`；这次 fetch 成功、确认远端
-    //      确实没有了，才把旧的本地分支换掉重来。
+    //      确实没有了，才把旧的本地分支换掉重来。换之前旧分支指着的提交先另存（`keepOldTip()`），
+    //      存不成就不换；换了之后只要没推上去，分支放回原样（`putBack()`）。
     //   ② 上一次呈折停在中途（SIGKILL、OOM、断电），finally 没执行：本地分支留着，
     //      临时 worktree 多半也还在、还检出着这条分支 —— 清理命令得先收那个 worktree。
     //   ③ 别的工作树正检出着它，或者它根本不是这个工具推上去过的 —— 不动它，照实说。
@@ -730,13 +763,23 @@ export async function stageFolder(
     if (!refExists(repo, base)) {
       return fail({ kind: 'worktree', what: `拿不到基线 ${base}`, hint: '网络断了？分支基点是体例第 4 条，不能瞎切。' });
     }
+    // 要换：先存、后换。`oldTip` 是旧分支原先指着的提交（已另存）；不换就是 null。
+    // 存不成（读不到旧提交、引用写不进去）就不换。
+    const oldTip = replaceLocal ? keepOldTip(repo, req.branch) : null;
+    if (replaceLocal && oldTip === null) {
+      return fail({
+        kind: 'worktree',
+        what: `本地有分支 ${req.branch}（上游记的是 origin 上的同名分支），远端没有，但换掉它之前没能把它现在的版本另存下来`,
+        hint: `本地分支没有动。另存的位置是 ${REPLACED_PREFIX}${req.branch}/ —— 看看敕草仓的 .git 能不能写，再原样重试；要不这一折换一个 branch。`,
+      });
+    }
 
     // mkdtemp 建的是空目录，`git worktree add` 接受空目录。
     const wt = mkdtempSync(join(tmpdir(), WT_PREFIX));
     let pushed = false;
     try {
       // `-B` 只用在上面判成 ① 的时候：把以前呈过、远端已删的那条本地分支换成这次的。
-      const added = tryGit(repo, ['worktree', 'add', wt, replaceLocal ? '-B' : '-b', req.branch, base]);
+      const added = tryGit(repo, ['worktree', 'add', wt, oldTip !== null ? '-B' : '-b', req.branch, base]);
       if (added === null) return fail({ kind: 'worktree', what: `git worktree add 失败（${wt}）` });
 
       const copied: string[] = [];
@@ -775,16 +818,35 @@ export async function stageFolder(
       await lint({ worktree: wt, branch: req.branch, copied });
 
       if (tryGit(wt, ['push', '-u', 'origin', req.branch]) === null) {
-        return fail({ kind: 'worktree', what: `git push 失败（分支 ${req.branch}）`, hint: '网络或权限。本地分支和临时 worktree 都已收掉，本地什么都没留下；通了之后原样重试。' });
+        return fail({
+          kind: 'worktree',
+          what: `git push 失败（分支 ${req.branch}）`,
+          hint: oldTip !== null
+            ? '网络或权限。临时 worktree 已收掉，本地分支放回了这次动手之前的样子；通了之后原样重试。'
+            : '网络或权限。本地分支和临时 worktree 都已收掉，本地什么都没留下；通了之后原样重试。',
+        });
       }
       pushed = true;
-      return { worktree: wt, branch: req.branch, copied, headSha: git(wt, ['rev-parse', 'HEAD']), fetchFailed, resumed: false };
+      // 旧提交不在远端主干里时说一句它另存在哪儿（在主干里的本来就丢不了，不用说）。
+      const replacedNote = oldTip !== null && tryGit(repo, ['merge-base', '--is-ancestor', oldTip, base]) === null
+        ? `分支 ${req.branch} 换掉之前的本地版本（提交 ${oldTip.slice(0, 12)}）没有丢，另存在 ${REPLACED_PREFIX}${req.branch}/ 下。` +
+          `查看：git -C ${sh(repo)} for-each-ref ${sh(`${REPLACED_PREFIX}${req.branch}/`)}`
+        : undefined;
+      return {
+        worktree: wt, branch: req.branch, copied, headSha: git(wt, ['rev-parse', 'HEAD']), fetchFailed, resumed: false,
+        ...(replacedNote ? { replacedNote } : {}),
+      };
     } finally {
-      // worktree 一律收掉。**分支只在没推上去时删** —— 推上去了就是一折真敕草，
+      // worktree 一律收掉。**分支只在没推上去时收** —— 推上去了就是一折真敕草，
       // 本地分支留着，后面出 v2 还要往它上面推。
+      // 没推上去：这次新开的分支删掉；换掉旧分支的那条路不删，把旧分支放回原样 ——
+      // 不管停在哪一步（换的那一步没成、体例没过、push 没通），原来那条分支都还是原来那条。
       tryGit(repo, ['worktree', 'remove', '--force', wt]);
       rmSync(wt, { recursive: true, force: true });
-      if (!pushed) tryGit(repo, ['branch', '-D', req.branch]);
+      if (!pushed) {
+        if (oldTip !== null) putBack(repo, req.branch, oldTip);
+        else tryGit(repo, ['branch', '-D', req.branch]);
+      }
     }
   }, opts);
 }

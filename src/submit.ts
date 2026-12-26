@@ -283,6 +283,8 @@ export async function openFolder(
 
   const incomplete: IncompleteStep[] = [];
   if (staged.fetchFailed) warnings.push('fetch origin 失败 —— 分支基点可能落后于最新 main');
+  // 同名重呈换掉了以前那条本地分支：旧版本另存在哪儿，原话带给调用方。
+  if (staged.replacedNote) warnings.push(staged.replacedNote);
   if (input.track) {
     const t = await applyTrackLabels(ref, pr.number, labelsFor(input.track), input.track.qian);
     warnings.push(...t.warnings);
